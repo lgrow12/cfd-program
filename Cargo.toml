@@ -1,0 +1,40 @@
+[package]
+name = "projectile-cfd"
+version = "0.1.0"
+edition = "2021"
+description = "GPU 3D compressible-gas simulator for projectiles, with a desktop GUI"
+
+[lib]
+name = "projectile_cfd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "projectile-cfd"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts"] }
+# Only here to switch on the GPU backends; must match eframe's wgpu version.
+wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+png = "0.17"
+pollster = "0.4"
+half = "2"
+rfd = { version = "0.17", default-features = false }
+# STEP (CAD) files
+truck-stepio = "0.4"
+truck-meshalgo = "0.5"
+truck-assembly = "0.1"
+
+[dev-dependencies]
+truck-modeling = "0.7"
+
+[profile.release]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+
+# Reading CAD files is slow unless the geometry crates are optimised.
+[profile.dev.package."*"]
+opt-level = 2
