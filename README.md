@@ -19,6 +19,10 @@ or Vulkan. To build it again after changing the code (needs Rust):
 - **Barrel length**: rifle rounds have a second list with common barrel lengths. It
   sets the muzzle speed and, in the muzzle blast case, the gas behind the bullet. The
   3D view shows only the last part of the barrel, so it looks the same for every length.
+- **Muzzle thread**: picking a round puts its usual thread on the end of the barrel, 15 mm
+  long with a shoulder behind it. Others, or none, are in the list. The gas sees a smooth
+  end of the right size; the ridges are only drawn. On coarse grids the end is drawn
+  thicker than it is, because its wall must be about 3 cells thick.
 - **Metric or imperial**: buttons at the top left. They change every slider, read-out,
   plot and saved CSV file, not the simulation, and are remembered in `units.txt` next to
   the program. In imperial, type values in the unit shown (in, gr, ft/s, psi, °F, lbf).
@@ -28,6 +32,10 @@ or Vulkan. To build it again after changing the code (needs Rust):
   do not state their units; if a part is not in mm, choose its unit in the panel.
   Parts to try are in `samples/`; the muzzle brake suits the muzzle blast case.
 
+- **Which way round**: an opened part is turned with its longest side along the barrel. If
+  its two longest sides are alike, as for a plate or a short wide brake, the third side is
+  used instead. If one end has an opening for the barrel's thread, that end goes to the
+  barrel and the part is screwed on. "Flip", "90°" and "Reset" correct it if needed.
 - **Placing an object**: X (ahead), Y (up) and Z (across) are measured from where the
   projectile starts. Turns are about these same fixed axes, through the middle of
   the part. Moving or turning a part never changes the axes, and the workspace only
@@ -44,6 +52,13 @@ or Vulkan. To build it again after changing the code (needs Rust):
   them; *Blast only* leaves them out, though the gas still flows around them; *Pressure on
   part* paints the part and projectile by the gas pressure on them. "Hide projectile" works
   with all of these. Changing the view never restarts the run, and works in review too.
+- **Back pressure**: the *Back pressure* view shows the pressure held in the part and
+  barrel, or only the gas flowing back towards the shooter. "Compare with a bare barrel"
+  runs the same shot without the part alongside (twice the time and memory) and plots
+  both. Use "Fit onto muzzle" for suppressors; otherwise gas escapes behind them.
+- **Sound at a distance**: up to four microphones, placed from the muzzle in the set-up
+  panel, show peak pressure and decibels. Turn on "Wide workspace for sound" first. Run
+  until the "still building up" note goes. "Save data" also writes the pressures.
 - **View (right)**: what to colour by, slices through the gas, cutaway, read-outs
   and plots. "Probe a point" records temperature and pressure at one place.
 - **Bottom bar**: run/pause (or Space), single step, restart, save a picture or
@@ -132,6 +147,10 @@ barrel:
 | The same box pushed along by a blast | under 0.1% gets in, mass kept to 0.1% |
 | 5.56 muzzle pressure, against measurements at four barrel lengths | within 9% (fitted to them) |
 | 1.5 mm slots between 0.6 mm walls, 1 mm cells | 66% of ideal flow; a 4 mm slot passes 79% |
+| 5.56 NATO, 14.5 in barrel, 1 m to the side | 161 dB; published 163 to 164 |
+| 7.62 NATO, 22 in barrel, 1 m to the side | 164 dB; published about 166 |
+| Gas in the barrel behind the workspace, as it expands | within 2% of theory |
+| Threaded barrel ends, all rounds, Medium grid | true size (9 mm: 14.4 instead of 12.7 mm); no gas through the wall |
 | Hot and cold gas at equal pressure | stay at rest, pressure within 0.1% |
 | Imported sphere against the built-in one | same drag within 1% |
 | Impact with a movable object | momentum conserved |
@@ -144,7 +163,18 @@ Known limits:
   the projectile itself are not modelled. Expect drag of slender shapes to be low.
 - Heat capacity ratios do not change with temperature. There is no combustion: the
   hot gas starts already burnt, and does not burn again in the air (no flash).
-- The barrel drawn is much shorter than a real one, so it empties sooner.
+- Only the last part of the barrel is drawn and simulated in 3D. The rest is simulated
+  along its length only, without friction or heat loss.
+- Threads by round are the common ones, not all there are. The one for .357 Magnum was not
+  confirmed by a source. Thread and bore must lie on the centre line of the part.
+- Sound is an estimate. The blast is recorded inside the workspace and carried outwards
+  by weak-shock theory, for open air: no ground, walls, bullet crack or action noise. In
+  the normal workspace it reads about 10 dB low; with "Wide workspace for sound" about 2
+  to 3 dB low for the two rounds checked. How much a part changes the level has not been
+  checked against measurements. At the shooter's ear, behind the muzzle, it is rougher.
+  Published levels: [5.56, 1 m at 90 degrees](https://yarchive.net/gun/sound_levels.html),
+  [7.62, a forum post quoting a military-standard test](https://www.snipershide.com/shooting/threads/223-noise-questions.155593/).
+- The breech is closed: gas flowing back out of an opening action is not simulated.
 - The library's masses and muzzle speeds are nominal published values. Bullet
   lengths and nose shapes are approximate, so treat their drag as an estimate.
 - Impacts are rigid and act only lengthwise: the projectile stops, bounces or
@@ -175,6 +205,7 @@ Known limits:
 - `src/config.rs`: scenarios, shapes, conversion to solver inputs
 - `src/units.rs`: metric and imperial display
 - `src/import.rs`: reads STL and STEP and builds the distance field
+- `src/sound.rs`: carries pressure waves to a distance
 - `src/record.rs`, `src/shaders/record.wgsl`: the timeline recording
 - `src/sim.rs`, `src/shaders/solver.wgsl`: the solver
 - `src/render.rs`, `src/shaders/render.wgsl`: the 3D view

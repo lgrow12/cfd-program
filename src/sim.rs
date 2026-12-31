@@ -6,9 +6,10 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use eframe::wgpu;
 
-use crate::config::{Config, Params, Quality, COLUMN, MICS};
+use crate::config::{Config, Params, Pickup, Quality, COLUMN, MICS};
 use crate::import::{Import, Solid};
 use crate::record::Recorder;
+use crate::sound::{Air, Pulse};
 
 pub const COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
 const SOLVER_WGSL: &str = include_str!("shaders/solver.wgsl");
@@ -18,11 +19,27 @@ const TRACE_STEPS: u32 = 256;
 const TRACE_BYTES: u64 = TRACE_STEPS as u64 * 32;
 const MOST_TRACE: usize = 500_000;
 
+/// Least distance from the muzzle at which to pick up sound, in calibres.
+pub const SOUND_CALIBRES: f32 = 12.0;
+
+/// The strongest pulse at a microphone.
+#[derive(Clone, Copy, Debug)]
+pub struct Heard {
+    pub pulse: Pulse,
+    /// As recorded in the workspace.
+    pub here: Pulse,
+    pub pickup: Pickup,
+    pub too_close: bool,
+    pub in_gas: bool,
+}
+
 /// Pressures at one time step, Pa. Negative: nothing to measure there.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Trace {
     pub time: f32,
     pub breech: f32,
+    /// Beside the jet at the muzzle.
+    pub muzzle: f32,
     pub mics: [f32; MICS],
     /// Burnt gas has reached the microphone's pick-up point.
     pub hot: [bool; MICS],
@@ -617,17 +634,32 @@ impl Sim {
             let r = rows[(step % TRACE_STEPS) as usize];
             if self.trace.len() < MOST_TRACE {
                 let hot = std::array::from_fn(|m| r[6] as u32 >> m & 1 == 1);
-                self.trace.push(Trace { time: r[0], breech: r[1], mics: [r[2], r[3], r[4], r[5]], hot });
+                self.trace.push(Trace { time: r[0], breech: r[1], muzzle: r[7], mics: [r[2], r[3], r[4], r[5]], hot });
             }
         }
         self.traced = self.traced.max(c.steps);
         c
     }
 
-    /// [time, pressure] at a microphone's pick-up point, or at the breech.
-    pub fn pressures(&self, mic: Option<usize>) -> Vec<[f32; 2]> {
-        let value = |t: &Trace| mic.map_or(t.breech, |m| t.mics[m]);
+    /// [time, pressure] wherever there was something to measure.
+    pub fn pressures(&self, value: impl Fn(&Trace) -> f32) -> Vec<[f32; 2]> {
         self.trace.iter().filter(|t| value(t) >= 0.0).map(|t| [t.time, value(t)]).collect()
+    }
+
+    /// What a microphone hears, or nothing if no pulse has reached its pick-up point.
+    pub fn hear(&self, mic: usize) -> Option<Heard> {
+        let k = self.cfg.pickup(mic)?;
+        let record = self.pressures(|t| t.mics[mic]);
+        let here = Pulse::strongest(&record, self.cfg.amb_kpa * 1e3)?;
+        let air = Air { pressure: self.cfg.amb_kpa * 1e3, sound_speed: self.cfg.sound_speed(), gamma: self.cfg.gamma };
+        Some(Heard {
+            pulse: here.carried(k.near, k.far, air),
+            here,
+            pickup: k,
+            // Closer in, the blast is still being fed by the jet and reads too low.
+            too_close: k.near < k.far && k.near < SOUND_CALIBRES * self.cfg.calibre(),
+            in_gas: self.trace.iter().any(|t| t.hot[mic]),
+        })
     }
 
     /// Raw state: [rho, rho u, rho v, rho w, E, rho Y, signed distance, sensor] per cell.

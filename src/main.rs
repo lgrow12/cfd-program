@@ -12,7 +12,8 @@ use projectile_cfd::units::Units;
 /// `--shot out.png [--scenario N] [--time microseconds] [--field N]
 /// [--quality 0-5] [--side] [--slice] [--library N] [--barrel N]
 /// [--units metric|imperial] [--review 0-1]
-/// [--view 0-4] [--hide-projectile] [--drag x0 y0 x1 y1]... [--object file] [--projectile file]`
+/// [--view 0-5] [--hide-projectile] [--compare] [--sound-room] [--on-muzzle]
+/// [--drag x0 y0 x1 y1]... [--object file] [--projectile file]`
 /// runs a case, saves a picture of the window and quits.
 fn parse_args() -> app::Options {
     let mut o = app::Options::default();
@@ -33,6 +34,9 @@ fn parse_args() -> app::Options {
             "--barrel" => o.barrel = Some(num() as usize),
             "--units" => o.units = args.next().and_then(|v| Units::ALL.into_iter().find(|u| u.name().eq_ignore_ascii_case(&v))),
             "--view" => o.model = num() as usize,
+            "--compare" => o.compare = true,
+            "--on-muzzle" => o.on_muzzle = true,
+            "--sound-room" => o.sound_room = true,
             "--hide-projectile" => o.hide_projectile = true,
             "--object" => o.object = args.next().map(Into::into),
             "--projectile" => o.projectile = args.next().map(Into::into),

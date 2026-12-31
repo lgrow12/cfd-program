@@ -11,11 +11,12 @@ use eframe::egui_wgpu;
 use projectile_cfd::config::*;
 use projectile_cfd::import::{Import, Solid};
 use projectile_cfd::render::{Camera, Draw, Renderer, ViewUniform};
-use projectile_cfd::sim::{Ctrl, Sim};
+use projectile_cfd::sim::{Ctrl, Heard, Sim, Trace};
+use projectile_cfd::sound::decibels;
 use projectile_cfd::units::{Quantity, Units};
 
-const FIELDS: [&str; 6] =
-    ["Heat + shock waves", "Temperature", "Pressure", "Gas speed", "Shock waves (schlieren)", "Hot-gas concentration"];
+const FIELDS: [&str; 7] =
+    ["Heat + shock waves", "Temperature", "Pressure", "Gas speed", "Shock waves (schlieren)", "Hot-gas concentration", "Gas flowing back"];
 
 pub struct Options {
     pub scenario: Scenario,
@@ -25,6 +26,9 @@ pub struct Options {
     /// Position in `MODELS`.
     pub model: usize,
     pub hide_projectile: bool,
+    pub compare: bool,
+    pub sound_room: bool,
+    pub on_muzzle: bool,
     pub side: bool,
     pub quality: Option<Quality>,
     pub slice: bool,
@@ -60,7 +64,7 @@ type Loaded = Option<Result<Solid, String>>;
 
 impl Default for Options {
     fn default() -> Self {
-        Self { scenario: Scenario::Muzzle, shot: None, shot_time: 5e-5, field: 0, model: 0, hide_projectile: false, side: false, quality: None, slice: false, object: None, projectile: None, library: None, barrel: None, units: None, review: None, drags: Vec::new() }
+        Self { scenario: Scenario::Muzzle, shot: None, shot_time: 5e-5, field: 0, model: 0, hide_projectile: false, compare: false, sound_room: false, on_muzzle: false, side: false, quality: None, slice: false, object: None, projectile: None, library: None, barrel: None, units: None, review: None, drags: Vec::new() }
     }
 }
 
@@ -97,19 +101,24 @@ enum Model {
     Hidden,
     /// Solid, painted with the pressure on it, without the gas in front.
     Pressure,
+    /// See-through, coloured by pressure or by gas flowing back.
+    BackPressure,
 }
 
-const MODELS: [(Model, &str, &str); 5] = [
+const MODELS: [(Model, &str, &str); 6] = [
     (Model::Cutaway, "Cutaway", "The near half of the barrel, part and gas is removed."),
     (Model::Whole, "Whole", "Everything solid, with all of the gas around it."),
     (Model::XRay, "X-ray", "See through the barrel and part to the gas inside them."),
     (Model::Hidden, "Blast only", "The barrel and part are not drawn, but the gas still flows around them."),
     (Model::Pressure, "Pressure on part", "The part and projectile coloured by the gas pressure on them, with the gas left out."),
+    (Model::BackPressure, "Back pressure", "See through to the pressure held in the part and barrel, or to the gas flowing back towards the shooter."),
 ];
 
 struct Look {
     model: Model,
     hide_projectile: bool,
+    /// Show gas flowing back instead of pressure in the back pressure view.
+    back_flow: bool,
     field: usize,
     opacity: f32,
     volume: bool,
@@ -128,7 +137,12 @@ struct Look {
 impl Look {
     /// The field used for colours.
     fn shown_field(&self) -> usize {
-        if self.model == Model::Pressure { 2 } else { self.field }
+        match self.model {
+            Model::Pressure => 2,
+            Model::BackPressure if self.back_flow => 6,
+            Model::BackPressure => 2,
+            _ => self.field,
+        }
     }
 }
 
@@ -163,7 +177,23 @@ pub struct App {
     settle: u32,
     reached: bool,
     drag_frame: usize,
+    /// Run the same case without the part alongside.
+    compare: bool,
+    bare: Option<Sim>,
+    heard: Hearing,
+    wave_mic: usize,
 }
+
+/// Microphone results, worked out again only when there is more to go on.
+#[derive(Default)]
+struct Hearing {
+    /// Steps known of the run and of the bare barrel.
+    seen: [usize; 2],
+    mics: [[Option<Heard>; 2]; MICS],
+}
+
+/// Bigger grids do not get a comparison unless asked: it doubles the work and the memory.
+const COMPARE_CELLS: u64 = 6_000_000;
 
 fn look_for(cfg: &Config) -> Look {
     let hot = cfg.charge != Charge::None || cfg.jet;
@@ -174,6 +204,7 @@ fn look_for(cfg: &Config) -> Look {
     Look {
         model: Model::Cutaway,
         hide_projectile: false,
+        back_flow: false,
         field: 0,
         opacity: 1.0,
         volume: true,
@@ -238,6 +269,10 @@ impl App {
             settle: 0,
             reached: false,
             drag_frame: 0,
+            compare: options.compare,
+            bare: None,
+            heard: Hearing::default(),
+            wave_mic: 1,
             cfg,
             options,
         })
@@ -259,6 +294,8 @@ impl App {
             }
         }
         self.review = None;
+        self.bare = None;
+        self.heard = Hearing::default();
         self.history.clear();
         self.ctrl = Ctrl::zeroed();
         self.last_time = 0.0;
@@ -276,13 +313,14 @@ impl App {
             obj_mass_g: old.obj_mass_g,
             collide: old.collide,
             bounce: old.bounce,
+            mics: old.mics,
             ..Config::preset(s)
         };
         if self.cfg.object.is_some() {
             self.cfg.obj_scale = old.obj_scale;
             self.cfg.fit_workspace(true);
         }
-        self.look = Look { field: self.look.field, model: self.look.model, hide_projectile: self.look.hide_projectile, ..look_for(&self.cfg) };
+        self.look = Look { field: self.look.field, model: self.look.model, hide_projectile: self.look.hide_projectile, back_flow: self.look.back_flow, ..look_for(&self.cfg) };
         self.running = true;
         self.restart(frame);
     }
@@ -323,8 +361,14 @@ impl App {
                 } else {
                     self.cfg.object = Some(import);
                     self.cfg.obj_scale = 1.0;
-                    self.cfg.fit_workspace(true);
+                    self.cfg.orient_object();
+                    if !self.cfg.has_barrel() || !self.cfg.socket(false).1 {
+                        self.cfg.fit_workspace(true);
+                    }
                     self.cfg.obj_mass_g = self.cfg.object_steel_grams().max(0.01);
+                }
+                if std::mem::take(&mut self.options.on_muzzle) {
+                    self.cfg.fit_onto_muzzle();
                 }
                 if let Some(w) = warning {
                     self.import_note = Some((target, w));
@@ -395,6 +439,22 @@ impl App {
             c.obj_mass_g = c.object_steel_grams().max(0.01);
             // Grow away from the projectile, not into it.
             c.obj_mm[0] += (near_face - c.object_box()[0][0]) * 1e3;
+        }
+        if c.has_barrel() {
+            if ui.button("Fit onto muzzle").on_hover_text("Puts the rear of the part over the end of the barrel, in line with the bore, as far as the thread goes in, so that no gas escapes between them. Use it for suppressors and other parts that screw on.").clicked() {
+                c.fit_onto_muzzle();
+            }
+            if let Some(t) = c.thread {
+                let ((deep, rear), (_, front)) = (c.socket(false), c.socket(true));
+                let text = if rear {
+                    format!("Rear opening fits {}, {} deep.", t.name, u.text(Quantity::Length, deep))
+                } else if front {
+                    format!("The opening for {} is at the front: press Flip.", t.name)
+                } else {
+                    format!("No opening for {} found on the centre line.", t.name)
+                };
+                ui.label(RichText::new(text).weak()).on_hover_text("Looks for a round hole about the size of the barrel's thread in the middle of each end of the part.");
+            }
         }
         // Sliders stop where the part would leave the workspace, so moving it never resizes anything.
         let (room, at, [lo, hi]) = (c.size(), c.object_centre(), c.object_box());
@@ -497,6 +557,7 @@ impl App {
             }
             self.sim.step(self.steps.round() as u32);
         }
+        self.advance_bare();
         if let Some(c) = self.sim.poll_ctrl() {
             let dt = c.time - self.last_time;
             if dt > 0.0 {
@@ -524,6 +585,200 @@ impl App {
                 self.running = false;
                 self.message = "The simulation became unstable. Lower the time-step factor and restart.".into();
             }
+        }
+    }
+
+    fn can_compare(&self) -> bool {
+        self.cfg.has_barrel() && self.cfg.object.is_some()
+    }
+
+    /// Keep the bare barrel level with the run.
+    fn advance_bare(&mut self) {
+        if !self.compare || !self.can_compare() || self.hold {
+            return;
+        }
+        if self.bare.is_none() {
+            self.bare = self.sim.twin(&self.sim.cfg.bare());
+            if self.bare.is_none() {
+                self.compare = false;
+                self.message = "Not enough graphics memory to run the bare barrel as well. Use a lower grid.".into();
+            }
+        }
+        let Some(bare) = &mut self.bare else { return };
+        bare.poll_ctrl();
+        if bare.trace.last().map_or(0.0, |t| t.time) < self.ctrl.time {
+            bare.step((1.2 * self.steps).ceil() as u32);
+        }
+    }
+
+    /// The bare barrel still has some way to go.
+    fn bare_behind(&self) -> bool {
+        let time = |s: &Sim| s.trace.last().map_or(0.0, |t| t.time);
+        self.compare && self.can_compare() && self.bare.as_ref().is_none_or(|b| time(b) < self.ctrl.time)
+    }
+
+    fn listen(&mut self) {
+        let seen = [self.sim.trace.len(), self.bare.as_ref().map_or(0, |b| b.trace.len())];
+        let grown = |a: usize, b: usize| a != b && (a > b + b / 50 || !self.running);
+        if (0..2).any(|i| grown(seen[i], self.heard.seen[i])) {
+            self.heard.seen = seen;
+            self.heard.mics = std::array::from_fn(|m| [self.sim.hear(m), self.bare.as_ref().and_then(|b| b.hear(m))]);
+        }
+    }
+
+    fn mic_name(&self, m: usize) -> String {
+        let [x, y, z] = self.cfg.mics[m].unwrap_or_default();
+        if m == 0 && x < 0.0 {
+            return "Shooter's ear".into();
+        }
+        let far = self.units.text_to(Quantity::Distance, (x * x + y * y + z * z).sqrt() * 1e-3, 1);
+        format!("Mic {}, {far}", m + 1)
+    }
+
+    fn mic_panel(&mut self, ui: &mut Ui) {
+        let u = self.units;
+        let c = &mut self.cfg;
+        ui.label(RichText::new("Positions from the muzzle. Y is up; Z is to the right when looking ahead, so left is negative.").weak());
+        egui::Grid::new("mics").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
+            for (m, mic) in c.mics.iter_mut().enumerate() {
+                let mut on = mic.is_some();
+                let label = if m == 0 { "Ear".into() } else { format!("Mic {}", m + 1) };
+                if ui.checkbox(&mut on, label).changed() {
+                    *mic = on.then_some([[-760.0, 60.0, 0.0], [0.0, 0.0, -1000.0], [0.0, 0.0, -5000.0], [1000.0, 0.0, -1000.0]][m]);
+                }
+                if let Some(at) = mic {
+                    for (a, n) in ["X", "Y", "Z"].iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.label(RichText::new(*n).color(AXIS_COLOURS[a]));
+                            let mut metres = at[a] * 1e-3;
+                            if ui.add(distance_box(u, &mut metres)).changed() {
+                                at[a] = metres * 1e3;
+                            }
+                        });
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        ui.checkbox(&mut c.sound_room, "Wide workspace for sound")
+            .on_hover_text("The blast has to be picked up well clear of the muzzle for decibels to be about right. This needs a larger workspace, so its cells are bigger: turn it off to study the flow in the part.");
+    }
+
+    /// Read-outs and plots of barrel pressure and sound.
+    fn pressure_panel(&mut self, ui: &mut Ui) {
+        self.listen();
+        let u = self.units;
+        let mark = self.review.as_ref().map(|_| self.shown_ctrl().time);
+        ui.separator();
+        ui.heading("Back pressure");
+        if self.can_compare() {
+            ui.checkbox(&mut self.compare, "Compare with a bare barrel")
+                .on_hover_text("Runs the same shot without the part alongside. Takes about twice the time and memory.");
+            if !self.compare {
+                self.bare = None;
+            }
+        } else {
+            ui.label(RichText::new("Add a part to compare it with a bare barrel.").weak());
+        }
+        let now = mark.unwrap_or(f32::MAX);
+        let at = |s: &Sim, f: fn(&Trace) -> f32, t: f32| {
+            let i = s.trace.partition_point(|v| v.time <= t);
+            i.checked_sub(1).map(|i| f(&s.trace[i])).filter(|p| *p >= 0.0)
+        };
+        let end = self.sim.trace.last().map_or(0.0, |t| t.time).min(now);
+        let places: [(&str, &str, fn(&Trace) -> f32); 2] = [
+            ("At the breech", "Pressure at the closed end of the barrel. While the gas leaves the muzzle at the speed of sound, nothing in front of it can hold it up, so the part makes no difference here until the barrel has largely emptied.", |t| t.breech),
+            ("Around the muzzle", "Pressure beside the jet, just in front of the muzzle: what the part holds for the barrel to empty into. This is where back pressure builds up first.", |t| t.muzzle),
+        ];
+        for (name, info, f) in places {
+            let Some(p) = at(&self.sim, f, end) else { continue };
+            let bare = self.bare.as_ref().filter(|b| b.trace.last().is_some_and(|t| t.time >= 0.98 * end)).and_then(|b| at(b, f, end));
+            let mut text = format!("{name}: {}", pressure(u, p));
+            if let Some(b) = bare {
+                text += &format!("\n  bare {}, so {}{}", pressure(u, b), if p >= b { "+" } else { "-" }, pressure(u, (p - b).abs()));
+            }
+            ui.label(RichText::new(text).monospace()).on_hover_text(info);
+            let kpa = |s: &Sim| s.pressures(f).into_iter().map(|[t, p]| [t, u.shown(Quantity::AirPressure, p * 1e-3)]).collect::<Vec<_>>();
+            let mut lines = vec![(kpa(&self.sim), BLUE)];
+            lines.extend(self.bare.as_ref().map(|b| (kpa(b), ORANGE)));
+            curves(ui, &format!("{name} ({})", u.unit(Quantity::AirPressure).name), &lines, mark);
+        }
+
+        ui.separator();
+        ui.heading("Sound at a distance");
+        if (0..MICS).all(|m| self.sim.cfg.pickup(m).is_none()) {
+            ui.label(RichText::new("No microphones. Turn them on in the set-up panel.").weak());
+            return;
+        }
+        let amber = Color32::from_rgb(240, 190, 90);
+        for m in (0..MICS).filter(|m| self.sim.cfg.pickup(*m).is_some()) {
+            let [with, bare] = &self.heard.mics[m];
+            let name = self.mic_name(m);
+            let Some(h) = with else {
+                ui.label(RichText::new(format!("{name}: nothing yet")).weak());
+                continue;
+            };
+            let level = decibels(h.pulse.peak);
+            let mut text = format!("{name}: {level:.0} dB, {}", pressure(u, h.pulse.peak));
+            if let Some(b) = bare {
+                let d = decibels(b.pulse.peak);
+                let less = d.round() - level.round();
+                text += &match less {
+                    0.0 => format!("\n  bare {d:.0} dB, about the same"),
+                    _ => format!("\n  bare {d:.0} dB, so {:.0} dB {}", less.abs(), if less > 0.0 { "quieter" } else { "louder" }),
+                };
+            }
+            ui.label(RichText::new(text).monospace());
+            let mut warn = Vec::new();
+            if h.too_close {
+                warn.push("picked up too close to the muzzle, reads low: turn on \"Wide workspace for sound\"");
+            }
+            if !h.here.complete {
+                warn.push("still building up, keep running");
+            }
+            if h.in_gas {
+                warn.push("in the path of the burnt gas, not reliable");
+            }
+            if !warn.is_empty() {
+                ui.label(RichText::new(warn.join("; ")).small().color(amber));
+            }
+        }
+        ui.label(RichText::new("Peak levels, estimated for open air without ground, walls or bullet crack.").weak().small())
+            .on_hover_text("The blast is recorded inside the workspace and carried outwards by the way shock waves spread and weaken. For bare 5.56 and 7.62 NATO barrels this comes within about 4 dB of published levels one metre to the side. How a part changes the level has not been checked against measurements, so use it to compare designs. Behind the shooter it is rougher still.");
+        ui.horizontal(|ui| {
+            ui.label("Wave at");
+            egui::ComboBox::from_id_salt("wave").selected_text(self.mic_name(self.wave_mic)).show_ui(ui, |ui| {
+                for m in (0..MICS).filter(|m| self.sim.cfg.pickup(*m).is_some()) {
+                    let name = self.mic_name(m);
+                    ui.selectable_value(&mut self.wave_mic, m, name);
+                }
+            });
+        });
+        let m = self.wave_mic;
+        let ambient = self.sim.cfg.amb_kpa * 1e3;
+        // The recorded wave, stretched and weakened like its strongest pulse.
+        let wave = |s: &Sim, h: &Heard| {
+            let (k, stretch) = (h.pulse.peak / h.here.peak, h.pulse.duration / h.here.duration.max(1e-9));
+            s.pressures(|t| t.mics[m]).into_iter()
+                .map(|[t, p]| [h.pulse.arrival + (t - h.here.arrival) * stretch, u.shown(Quantity::AirPressure, (p - ambient) * k * 1e-3)])
+                .collect::<Vec<_>>()
+        };
+        let mut lines = Vec::new();
+        if let Some(h) = &self.heard.mics[m][0] {
+            lines.push((wave(&self.sim, h), BLUE));
+        }
+        if let (Some(b), Some(h)) = (&self.bare, &self.heard.mics[m][1]) {
+            lines.push((wave(b, h), ORANGE));
+        }
+        if !lines.is_empty() {
+            curves(ui, &format!("Pressure above the surroundings ({})", u.unit(Quantity::AirPressure).name), &lines, None);
+        }
+        if self.bare.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("with the part").small().color(BLUE));
+                ui.label(RichText::new("bare barrel").small().color(ORANGE));
+            });
         }
     }
 
@@ -555,7 +810,7 @@ impl App {
         }
         ui.label(RichText::new("Changes here restart the run.").weak().small());
         let cells = self.cfg.cells_across();
-        if cells < MIN_CELLS {
+        if cells < MIN_CELLS && !self.cfg.sound_room {
             let effect = if cells < 2.0 {
                 "It may not affect the gas at all, or pass through objects."
             } else {
@@ -587,6 +842,24 @@ impl App {
                         }
                     });
                     ui.label("Barrel length").on_hover_text("Sets the muzzle speed and, in the muzzle blast case, the pressure and temperature of the gas behind the bullet. The 3D view shows only the last part of the barrel, so it looks the same for every length.");
+                });
+            }
+            if c.has_barrel() {
+                let round = LIBRARY.iter().find(|p| p.matches(c)).map_or(&[][..], |p| p.threads);
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("thread").width(120.0).selected_text(c.thread.map_or("None", |t| t.name)).show_ui(ui, |ui| {
+                        // The usual ones for this round first.
+                        let others = THREADS.iter().filter(|t| !round.contains(t));
+                        for t in round.iter().chain(others) {
+                            let name = if round.contains(t) { format!("{}  (common)", t.name) } else { t.name.into() };
+                            let info = format!("{} across, {}{:.0} threads per inch", u.text(Quantity::Length, t.major), if t.left_hand { "left-hand, " } else { "" }, 25.4 / t.pitch);
+                            if ui.selectable_label(c.thread == Some(*t), name).on_hover_text(info).clicked() {
+                                c.thread = Some(*t);
+                            }
+                        }
+                        ui.selectable_value(&mut c.thread, None, "None");
+                    });
+                    ui.label("Muzzle thread").on_hover_text("Shape of the end of the barrel. The gas sees a smooth end of the thread's size with a shoulder behind it; the ridges are only drawn. On coarse grids the end is drawn thicker than it is, because its wall must be a few cells thick.");
                 });
             }
             egui::ComboBox::from_id_salt("shape").width(200.0).selected_text(c.shape.name()).show_ui(ui, |ui| {
@@ -681,6 +954,10 @@ impl App {
             }
             if c.jet || c.charge != Charge::None {
                 ui.add(slider(u, Quantity::Kelvin, &mut c.gas_k, 300.0..=4000.0).text("Temperature"));
+                if c.has_barrel() {
+                    ui.add(slider(u, Quantity::Length, &mut c.gas_length_mm, 0.0..=800.0).text("Gas in barrel"))
+                        .on_hover_text("Length of the column of gas behind the bullet, case included. What does not fit in the workspace is simulated as well, along the barrel only. Set by the barrel length list. With 0 the barrel is only as long as drawn and empties far too soon.");
+                }
                 ui.add(Slider::new(&mut c.gas_molar, 4.0..=45.0).suffix(" g/mol").text("Molar mass"));
                 ui.add(Slider::new(&mut c.gas_gamma, 1.1..=1.67).custom_formatter(two_decimals).text("Heat capacity ratio"))
                     .on_hover_text("Powder gas about 1.24.");
@@ -690,6 +967,10 @@ impl App {
                     .on_hover_text("Absorption coefficient of the hot gas. Sooty gas is higher.");
             }
         });
+        if self.cfg.mic_origin().is_some() {
+            egui::CollapsingHeader::new("Microphones").default_open(true).show(ui, |ui| self.mic_panel(ui));
+        }
+        let c = &mut self.cfg;
         egui::CollapsingHeader::new("Surrounding gas").show(ui, |ui| {
             ui.add(slider(u, Quantity::AirPressure, &mut c.amb_kpa, 5.0..=1000.0).logarithmic(true).text("Pressure"));
             ui.add(slider(u, Quantity::Celsius, &mut c.amb_c, -80.0..=200.0).text("Temperature"));
@@ -742,7 +1023,8 @@ impl App {
                 )
             };
             let imported = |c: &Config| c.object.is_some() || c.active_body().is_some();
-            if (imported(&self.cfg) || imported(&before)) && sizes(&self.cfg) != sizes(&before) {
+            let sound = self.cfg.sound_room != before.sound_room || self.cfg.sound_room && sizes(&self.cfg) != sizes(&before);
+            if sound || (imported(&self.cfg) || imported(&before)) && sizes(&self.cfg) != sizes(&before) {
                 self.cfg.fit_workspace(self.cfg.charge != before.charge);
                 // A bigger projectile may now reach the object: move it ahead, keep Y and Z.
                 if self.cfg.object_near_start() && !before.object_near_start() && !self.cfg.has_barrel() {
@@ -762,14 +1044,22 @@ impl App {
     fn look_panel(&mut self, ui: &mut Ui) {
         ui.heading("View");
         let u = self.units;
+        let could = self.can_compare() && self.sim.cell_count() < COMPARE_CELLS;
         let l = &mut self.look;
         ui.horizontal_wrapped(|ui| {
             for (m, name, info) in MODELS {
-                ui.selectable_value(&mut l.model, m, name).on_hover_text(info);
+                if ui.selectable_value(&mut l.model, m, name).on_hover_text(info).clicked() && m == Model::BackPressure && could {
+                    self.compare = true;
+                }
             }
         });
         ui.checkbox(&mut l.hide_projectile, "Hide projectile");
-        if l.model != Model::Pressure {
+        if l.model == Model::BackPressure {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut l.back_flow, false, "Pressure held");
+                ui.selectable_value(&mut l.back_flow, true, "Gas flowing back");
+            });
+        } else if l.model != Model::Pressure {
             egui::ComboBox::from_id_salt("field").width(230.0).selected_text(FIELDS[l.field]).show_ui(ui, |ui| {
                 for (i, f) in FIELDS.iter().enumerate() {
                     ui.selectable_value(&mut l.field, i, *f);
@@ -784,7 +1074,7 @@ impl App {
             2 => {
                 ui.add(Slider::new(&mut l.p_max, 1.5..=1000.0).logarithmic(true).suffix(" ×").text("Highest colour"));
             }
-            3 => {
+            3 | 6 => {
                 ui.add(slider(u, Quantity::Speed, &mut l.v_max, 50.0..=4000.0).logarithmic(true).text("Fastest colour"));
             }
             _ => {}
@@ -900,6 +1190,21 @@ impl App {
             plot(ui, "Probe temperature", Quantity::Kelvin, |s| s.probe_t);
             plot(ui, "Probe pressure", Quantity::AirPressure, |s| s.probe_p * 1e-3);
         }
+    }
+
+    /// Barrel pressure and what the microphones picked up, at every step.
+    fn save_pressures(&self, name: &str) -> std::io::Result<()> {
+        let ambient = self.sim.cfg.amb_kpa * 1e3;
+        let mut out = String::from("run,time_s,breech_pa,muzzle_pa,pickup1_over_pa,pickup2_over_pa,pickup3_over_pa,pickup4_over_pa\n");
+        for (run, s) in [("with", Some(&self.sim)), ("bare", self.bare.as_ref())].into_iter().filter_map(|(n, s)| Some((n, s?))) {
+            for t in &s.trace {
+                let cell = |p: f32, base: f32| if p >= 0.0 { format!("{}", p - base) } else { String::new() };
+                out += &format!("{run},{},{},{}", t.time, cell(t.breech, 0.0), cell(t.muzzle, 0.0));
+                t.mics.iter().for_each(|p| { out.push(','); out += &cell(*p, ambient) });
+                out.push('\n');
+            }
+        }
+        std::fs::write(name, out)
     }
 
     fn transport(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
@@ -1026,7 +1331,13 @@ impl App {
             let probe_p = if self.units == Units::Metric { s.probe_p } else { show(Quantity::AirPressure, s.probe_p * 1e-3) };
             out += &format!("{},{speed},{drag},{push},{object_speed},{max_t},{probe_t},{probe_p}\n", s.t);
         }
-        let name = format!("cfd-{}.csv", stamp());
+        let stamp = stamp();
+        let name = format!("cfd-{stamp}.csv");
+        if self.cfg.has_barrel() {
+            if let Err(e) = self.save_pressures(&format!("cfd-{stamp}-pressures.csv")) {
+                return format!("Could not save the pressures: {e}");
+            }
+        }
         match std::fs::write(&name, out) {
             Ok(()) => format!("Saved {}", full(&name)),
             Err(e) => format!("Could not save the data: {e}"),
@@ -1063,7 +1374,7 @@ impl App {
         let no_body = self.sim.cfg.no_body || l.hide_projectile;
         let flags = cut as u32 | (painted as u32) << 1 | (no_body as u32) << 2 | (no_gas as u32) << 3 | (l.probe as u32) << 4;
         let solids = match l.model {
-            Model::XRay => 1,
+            Model::XRay | Model::BackPressure => 1,
             Model::Hidden => 2,
             _ => 0,
         };
@@ -1129,7 +1440,7 @@ impl App {
                 let r = |v: f32| format!("{v:.1}×");
                 ("Pressure / surrounding", vec![(0.0, r(0.1)), (0.5, r(1.0)), (0.75, r(l.p_max.sqrt())), (1.0, r(l.p_max))], true)
             }
-            3 => ("Gas speed", vec![(0.0, "0".into()), (0.5, speed(l.v_max / 2.0)), (1.0, speed(l.v_max))], false),
+            3 | 6 => (if l.shown_field() == 3 { "Gas speed" } else { "Gas flowing back" }, vec![(0.0, "0".into()), (0.5, speed(l.v_max / 2.0)), (1.0, speed(l.v_max))], false),
             5 => ("Hot-gas share", vec![(0.0, "0%".into()), (0.5, "50%".into()), (1.0, "100%".into())], false),
             _ => return,
         };
@@ -1153,7 +1464,7 @@ impl App {
     }
 
     fn screenshots(&mut self, ctx: &egui::Context) {
-        self.reached |= self.loading.is_none() && self.ctrl.time >= self.options.shot_time;
+        self.reached |= self.loading.is_none() && self.ctrl.time >= self.options.shot_time && !self.bare_behind();
         if self.options.shot.is_some() && self.want_shot.is_none() && self.reached {
             if self.drag_frame == 0 {
                 self.running = false;
@@ -1232,6 +1543,11 @@ impl eframe::App for App {
             }
             self.restart(frame);
         }
+        if std::mem::take(&mut self.options.sound_room) {
+            self.cfg.sound_room = true;
+            self.cfg.fit_workspace(false);
+            self.restart(frame);
+        }
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
             if self.loading.is_none() {
                 self.open(Target::Object, Some(p), ctx);
@@ -1270,12 +1586,15 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 self.look_panel(ui);
                 self.readouts(ui);
+                if self.cfg.has_barrel() {
+                    self.pressure_panel(ui);
+                }
             });
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.view(ui));
         self.screenshots(ctx);
         let playing = self.review.as_ref().is_some_and(|r| r.playing);
-        if self.running || playing || self.options.shot.is_some() {
+        if self.running || playing || self.bare_behind() || self.options.shot.is_some() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(100)); // leave the GPU alone when paused
@@ -1292,6 +1611,17 @@ fn slider<'a>(u: Units, q: Quantity, value: &'a mut f32, range: std::ops::RangeI
         Units::Metric => s,
         Units::Imperial => s.custom_formatter(move |v, _| unit.edit_text(v)).custom_parser(move |t| unit.parse(t, now)),
     }
+}
+
+/// Edit box for metres, shown in metres or feet.
+fn distance_box(u: Units, metres: &mut f32) -> egui::DragValue<'_> {
+    let (unit, now) = (u.unit(Quantity::Distance), *metres as f64);
+    egui::DragValue::new(metres)
+        .range(-100.0..=100.0)
+        .speed(0.02)
+        .suffix(format!(" {}", unit.name))
+        .custom_formatter(move |v, _| unit.edit_text(v))
+        .custom_parser(move |t| unit.parse(t, now))
 }
 
 /// Barrels are sold in inches, so those are always shown.
@@ -1382,10 +1712,20 @@ fn turn_row(ui: &mut Ui, i: &mut Import) {
                 i.turn(a, now - before);
             }
         }
+        ui.menu_button("90°", |ui| {
+            for (a, n) in ["about X (roll)", "about Y (left or right)", "about Z (up or down)"].iter().enumerate() {
+                if ui.button(RichText::new(*n).color(AXIS_COLOURS[a])).clicked() {
+                    i.turn(a, 90.0);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Quarter turn");
         if ui.button("Flip").on_hover_text("Turn it end for end").clicked() {
             i.turn(1, if i.turns()[1] > 0.0 { -180.0 } else { 180.0 });
         }
-        if ui.button("Reset").on_hover_text("Undo all turns").clicked() {
+        if ui.button("Reset").on_hover_text("Back to how it was turned when opened: lengthwise").clicked() {
             i.reset_turn();
         }
     });
@@ -1447,50 +1787,69 @@ fn sequential(s: f32) -> Color32 {
     rgb(mix(c[i], c[i + 1], x - i as f32))
 }
 
+const BLUE: Color32 = Color32::from_rgb(110, 180, 255);
+const ORANGE: Color32 = Color32::from_rgb(250, 160, 60);
+
 /// Small line plot against time with a hover read-out.
 fn plot(ui: &mut Ui, title: &str, data: &[Sample], mark: Option<f32>, f: impl Fn(&Sample) -> f32) {
+    curves(ui, title, &[(data.iter().map(|s| [s.t, f(s)]).collect(), BLUE)], mark);
+}
+
+/// Several lines of [time, value] on the same axes.
+fn curves(ui: &mut Ui, title: &str, lines: &[(Vec<[f32; 2]>, Color32)], mark: Option<f32>) {
     ui.label(RichText::new(title).small());
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 4.0, 64.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 3.0, Color32::from_gray(20));
-    let (Some(first), Some(last)) = (data.first(), data.last()) else { return };
-    let (mut lo, mut hi) = data.iter().map(&f).filter(|v| v.is_finite()).fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v), a.1.max(v)));
+    let all = || lines.iter().flat_map(|l| &l.0).filter(|v| v[1].is_finite());
+    let range = |a: usize| all().fold((f32::MAX, f32::MIN), |s, v| (s.0.min(v[a]), s.1.max(v[a])));
+    let ((first, last), (mut lo, mut hi)) = (range(0), range(1));
     if lo > hi {
         return;
     }
     let pad = (0.08 * (hi - lo)).max(1e-3 * hi.abs()).max(1e-6);
     lo -= pad;
     hi += pad;
-    let span = (last.t - first.t).max(1e-12);
-    let at = |s: &Sample| {
+    let span = (last - first).max(1e-12);
+    let at = |v: &[f32; 2]| {
         egui::pos2(
-            rect.left() + 48.0 + (rect.width() - 52.0) * (s.t - first.t) / span,
-            rect.bottom() - 3.0 - (rect.height() - 6.0) * (f(s) - lo) / (hi - lo),
+            rect.left() + 48.0 + (rect.width() - 52.0) * (v[0] - first) / span,
+            rect.bottom() - 3.0 - (rect.height() - 6.0) * (v[1] - lo) / (hi - lo),
         )
     };
-    let every = (data.len() / 600).max(1);
-    let mut pts: Vec<_> = data.iter().step_by(every).map(&at).collect();
-    pts.push(at(last));
-    p.add(egui::Shape::line(pts, egui::Stroke::new(1.5_f32, Color32::from_rgb(110, 180, 255))));
+    for (data, colour) in lines.iter().rev().filter(|l| !l.0.is_empty()) {
+        // Highest and lowest of each stretch, so that short peaks are not skipped.
+        let mut pts = Vec::new();
+        for part in data.chunks((data.len() / 300).max(1)) {
+            let least = part.iter().min_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+            let most = part.iter().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+            let (a, b) = if least[0] <= most[0] { (least, most) } else { (most, least) };
+            pts.push(at(a));
+            if a != b {
+                pts.push(at(b));
+            }
+        }
+        pts.push(at(data.last().unwrap()));
+        p.add(egui::Shape::line(pts, egui::Stroke::new(1.5_f32, *colour)));
+    }
     let font = egui::FontId::proportional(10.5);
     let grey = Color32::from_gray(150);
     p.text(rect.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, short(hi - pad, hi - lo), font.clone(), grey);
     p.text(rect.left_bottom() + egui::vec2(4.0, -2.0), egui::Align2::LEFT_BOTTOM, short(lo + pad, hi - lo), font, grey);
+    let nearest = |data: &[[f32; 2]], t: f32| data[data.partition_point(|v| v[0] < t).min(data.len() - 1)];
+    let filled = || lines.iter().filter(|l| !l.0.is_empty());
     if let Some(t) = mark {
-        let i = data.partition_point(|s| s.t < t).min(data.len() - 1);
-        p.vline(at(&data[i]).x, rect.y_range(), egui::Stroke::new(1.0_f32, Color32::WHITE));
-        p.circle_filled(at(&data[i]), 3.0, Color32::WHITE);
+        p.vline(at(&[t.clamp(first, last), lo]).x, rect.y_range(), egui::Stroke::new(1.0_f32, Color32::WHITE));
+        filled().for_each(|l| _ = p.circle_filled(at(&nearest(&l.0, t)), 3.0, Color32::WHITE));
     }
     if let Some(m) = resp.hover_pos() {
-        let t = first.t + span * ((m.x - rect.left() - 48.0) / (rect.width() - 52.0)).clamp(0.0, 1.0);
-        let i = data.partition_point(|s| s.t < t).min(data.len() - 1);
-        let q = at(&data[i]);
-        p.vline(q.x, rect.y_range(), egui::Stroke::new(1.0_f32, Color32::from_gray(90)));
-        p.circle_filled(q, 3.0, Color32::WHITE);
-        resp.on_hover_text_at_pointer(format!("{} at {:.2} µs", short(f(&data[i]), hi - lo), data[i].t * 1e6));
+        let t = first + span * ((m.x - rect.left() - 48.0) / (rect.width() - 52.0)).clamp(0.0, 1.0);
+        p.vline(at(&[t, lo]).x, rect.y_range(), egui::Stroke::new(1.0_f32, Color32::from_gray(90)));
+        filled().for_each(|l| _ = p.circle_filled(at(&nearest(&l.0, t)), 3.0, Color32::WHITE));
+        let values: Vec<_> = filled().map(|l| short(nearest(&l.0, t)[1], hi - lo)).collect();
+        resp.on_hover_text_at_pointer(format!("{} at {:.2} us", values.join(" / "), t * 1e6).replace(" us", " \u{b5}s"));
     }
 }
-
 /// Enough decimals to tell values apart across `range`.
 fn short(v: f32, range: f32) -> String {
     let decimals = (2.0 - range.abs().max(1e-6).log10().ceil()).clamp(0.0, 4.0) as usize;

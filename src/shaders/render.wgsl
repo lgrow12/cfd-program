@@ -83,6 +83,12 @@ fn shade(p: vec3<f32>, mode: u32) -> vec4<f32> {
             return vec4<f32>(sequential(s), s);
         }
         case 4u: { return vec4<f32>(vec3<f32>(sch), sch); }
+        case 6u: { // gas flowing back towards the shooter
+            let b = textureSampleLevel(field1, samp, uvw, 0.0);
+            let v = length(b.xyz);
+            let s = min(v / V.press.z, 1.0) * f32(b.x < -0.3 * v);
+            return vec4<f32>(sequential(s), min(2.0 * s, 1.0));
+        }
         case 5u: { return vec4<f32>(sequential(a.w), clamp(a.w, 0.0, 1.0)); }
         default: { // shock waves in grey over hot / cold gas
             let k = abs(ts);
@@ -94,7 +100,15 @@ fn shade(p: vec3<f32>, mode: u32) -> vec4<f32> {
 
 fn sd_barrel_view(p: vec3<f32>) -> f32 {
     if (see_through()) { return 1e9; }
-    let d = sd_barrel(p);
+    var d = sd_barrel(p);
+    // Ridges of the thread, for show: they are far smaller than the cells of the solver.
+    let at = P.barrel.y - p.x - g_barrel;
+    if (P.thread.y > 0.0 && d < 2.0 * P.thread.w && at > 0.0 && at < P.thread.y) {
+        let q = p.yz - P.body.xy;
+        let turn = fract(at / abs(P.thread.z) + sign(P.thread.z) * atan2(q.y, q.x) / 6.2831853);
+        let cut = P.thread.w * abs(2.0 * turn - 1.0);
+        d = max(d, 0.6 * (length(q) - P.thread.x + cut));
+    }
     if ((V.mode.y & CUT) != 0u) { return max(d, p.z - P.body.y); }
     return d;
 }

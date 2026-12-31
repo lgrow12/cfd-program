@@ -29,7 +29,7 @@ pub struct Pulse {
     pub peak: f32,
     pub arrival: f32,
     pub duration: f32,
-    /// The pressure has fallen back to that of the surroundings, so all of it was seen.
+    /// The pressure has fallen back to nearly that of the surroundings, so all of it was seen.
     pub complete: bool,
 }
 
@@ -44,7 +44,7 @@ impl Pulse {
         }
         let over = |i: usize| (record[i][1] - ambient) as f64;
         let first = (0..top).rev().find(|&i| over(i) < 0.02 * peak as f64).unwrap_or(0);
-        let last = (top..record.len()).find(|&i| over(i) <= 0.0);
+        let last = (top..record.len()).find(|&i| over(i) <= 0.05 * peak as f64);
         let end = last.unwrap_or(record.len() - 1);
         let impulse: f64 =
             (first..end).map(|i| 0.5 * (over(i).max(0.0) + over(i + 1).max(0.0)) * (record[i + 1][0] - record[i][0]) as f64).sum();
@@ -129,7 +129,7 @@ mod tests {
         let at = |t: f32| 100e3 + if t < 1e-3 { if t > 2e-4 && t < 4e-4 { 500.0 } else { 0.0 } } else { 5000.0 * (1.0 - (t - 1e-3) / 1e-3).max(-0.2) };
         let record: Vec<_> = (0..4000).map(|i| i as f32 * 1e-6).map(|t| [t, at(t)]).collect();
         let p = Pulse::strongest(&record, 100e3).unwrap();
-        assert!((p.peak - 5000.0).abs() < 10.0 && (p.duration - 1e-3).abs() < 1e-5 && (p.arrival - 1e-3).abs() < 5e-6 && p.complete, "{p:?}");
+        assert!((p.peak - 5000.0).abs() < 10.0 && (p.duration - 1e-3).abs() < 1.5e-5 && (p.arrival - 1e-3).abs() < 5e-6 && p.complete, "{p:?}");
         assert!(!Pulse::strongest(&record[..1500], 100e3).unwrap().complete);
         assert_eq!(Pulse::strongest(&[[0.0, 100e3], [1.0, 100e3]], 100e3), None);
     }

@@ -21,7 +21,7 @@ struct Ctrl {
     obj_x: f32, obj_v: f32, hits: u32, hit_speed: f32,
     contact_n: atomic<i32>, push_x: f32, push_y: f32, push_z: f32,
     // The last 256 steps, two entries each: time, pressure at the breech, pressure at
-    // microphones 0 and 1; then microphones 2 and 3, and flags.
+    // microphones 0 and 1; then microphones 2 and 3, flags, and pressure around the muzzle.
     trace: array<vec4<f32>, 512>,
     // The rest of the barrel, behind the piece in the workspace: rho, rho*u, total energy.
     column: array<vec4<f32>, 256>,
@@ -154,8 +154,14 @@ fn column_state(i: i32) -> Prim {
 
 /// Mean state of the first layer of gas cells in front of the breech.
 fn breech_state(ok: ptr<function, bool>) -> Prim {
+    // A cell centred right on the breech face counts as solid, so the gas may start one later.
+    let i = i32(ceil(P.barrel.x / P.grid.x - 0.51)) - i32(C.shift);
+    let w = layer_state(i, ok);
+    if (*ok) { return w; }
+    return layer_state(i + 1, ok);
+}
+fn layer_state(i: i32, ok: ptr<function, bool>) -> Prim {
     let dx = P.grid.x;
-    let i = i32(ceil(P.barrel.x / dx - 0.5)) - i32(C.shift);
     var sum = Prim(0.0, 0.0, 0.0, vec3<f32>(0.0));
     var n = 0.0;
     *ok = false;
@@ -209,7 +215,9 @@ fn ghost_state(c: vec3<i32>, x: vec3<f32>, which: i32, depth: f32) -> Prim {
     if (is_body) { vw.x = C.vx; }
     if (which == OBJECT) { vw.x = C.obj_v; }
     // The barrel goes on behind the breech end of the workspace.
-    if (which == BARREL && P.column.x > 0.5 && x.x + g_barrel < P.barrel.x && length(x.yz - P.body.xy) < P.barrel.z) {
+    // Only the layers next to the gas: those at the back face the open air.
+    let behind = P.barrel.x + 0.25 * dx - x.x - g_barrel;
+    if (which == BARREL && P.column.x > 0.5 && behind > 0.0 && behind < 2.5 * dx && length(x.yz - P.body.xy) < P.barrel.z) {
         return column_state(i32(P.column.x) - 1);
     }
 
@@ -450,8 +458,18 @@ fn record_pressures() {
         p[m] = listen(P.mics[m].xyz, &hot);
         if (hot) { flags |= 1u << u32(m); }
     }
+    // Around the muzzle, beside the jet: what the barrel has to empty into.
+    var muzzle = -1.0;
+    if (P.barrel.y > P.barrel.x) {
+        let r = 0.5 * (P.barrel.z + select(P.barrel.w, P.thread.x, P.thread.y > 0.0));
+        for (var k = 0; k < 4; k++) {
+            let side = select(-r, r, (k & 1) == 0);
+            let at = vec3<f32>(P.barrel.y + 1.5 * P.grid.x, P.body.xy + select(vec2<f32>(0.0, side), vec2<f32>(side, 0.0), k < 2));
+            muzzle = max(muzzle, listen(at, &ignore));
+        }
+    }
     C.trace[i] = vec4<f32>(C.time, breech, p.xy);
-    C.trace[i + 1u] = vec4<f32>(p.zw, f32(flags), 0.0);
+    C.trace[i + 1u] = vec4<f32>(p.zw, f32(flags), muzzle);
 }
 
 @compute @workgroup_size(1)

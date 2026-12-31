@@ -152,6 +152,8 @@ pub struct Config {
     /// included. What does not fit in the workspace is simulated in one dimension. With 0
     /// the barrel is only as long as drawn.
     pub gas_length_mm: f32,
+    /// Thread on the end of the barrel.
+    pub thread: Option<Thread>,
     pub jet: bool,
     pub jet_mpa: f32,
     pub jet_mach: f32,
@@ -182,6 +184,8 @@ pub struct Config {
     pub no_body: bool,
     /// Microphones: mm from the muzzle (or the fireball): ahead (x), up (y), across (z).
     pub mics: [Option<[f32; 3]>; MICS],
+    /// Workspace wide enough to pick up the blast away from the muzzle.
+    pub sound_room: bool,
 }
 
 pub const MICS: usize = 4;
@@ -231,6 +235,7 @@ impl Default for Config {
             radiation: 2.0,
             barrel_end: 0.45,
             gas_length_mm: 0.0,
+            thread: None,
             jet: false,
             jet_mpa: 0.5,
             jet_mach: 2.0,
@@ -251,6 +256,7 @@ impl Default for Config {
             turbulence: 0.15,
             no_body: false,
             mics: [Some([-760.0, 60.0, 0.0]), Some([0.0, 0.0, -1000.0]), None, None],
+            sound_room: false,
         }
     }
 }
@@ -275,6 +281,7 @@ pub struct Params {
     pub obj: [f32; 4],
     pub hit: [f32; 4],
     pub column: [f32; 4],
+    pub thread: [f32; 4],
     pub mics: [[f32; 4]; MICS],
 }
 
@@ -322,9 +329,46 @@ pub struct Projectile {
     pub load: [f32; 3],
     /// Barrels to choose from: length in inches and muzzle speed. Empty: only the usual one.
     pub barrels: &'static [[f32; 2]],
+    /// Muzzle threads found on such barrels, the most common first.
+    pub threads: &'static [Thread],
     /// How much of the powder has burnt after the bullet has gone `x` calibres:
     /// `burn[0] * x / (x + burn[1])`, at most all of it.
     burn: [f32; 2],
+}
+
+/// A muzzle thread.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Thread {
+    pub name: &'static str,
+    /// Outside diameter and pitch, mm.
+    pub major: f32,
+    pub pitch: f32,
+    pub left_hand: bool,
+}
+
+const fn inch(name: &'static str, major: f32, per_inch: f32) -> Thread {
+    Thread { name, major: major * 25.4, pitch: 25.4 / per_inch, left_hand: false }
+}
+const fn metric(name: &'static str, major: f32, pitch: f32, left_hand: bool) -> Thread {
+    Thread { name, major, pitch, left_hand }
+}
+pub const HALF_28: Thread = inch("1/2-28", 0.5, 28.0);
+pub const HALF_36: Thread = inch("1/2-36", 0.5, 36.0);
+pub const FIVE_EIGHTHS_24: Thread = inch("5/8-24", 0.625, 24.0);
+pub const THREE_QUARTERS_24: Thread = inch("3/4-24", 0.75, 24.0);
+pub const M13_5_LH: Thread = metric("M13.5x1 LH", 13.5, 1.0, true);
+pub const M14_LH: Thread = metric("M14x1 LH", 14.0, 1.0, true);
+pub const THREADS: [Thread; 6] = [HALF_28, HALF_36, M13_5_LH, M14_LH, FIVE_EIGHTHS_24, THREE_QUARTERS_24];
+
+/// Length of the threaded end, and the least radius of the barrel behind it, mm.
+pub const THREAD_LENGTH: f32 = 15.0;
+const BARREL_RADIUS: f32 = 9.5;
+
+impl Thread {
+    /// Radius to the bottom of the grooves, mm.
+    fn root(&self) -> f32 {
+        0.5 * self.major - 0.61 * self.pitch
+    }
 }
 
 // Speeds follow published chronograph tests, shifted to agree with the nominal speed from
@@ -354,20 +398,20 @@ const HEAT_LOSS: f32 = 0.2;
 #[rustfmt::skip]
 pub const LIBRARY: [Projectile; 10] = {
     use Shape::*;
-    const fn p(name: &'static str, shape: Shape, mm: f32, length_mm: f32, grams: f32, speed: f32, form: [f32; 3], load: [f32; 3], barrels: &'static [[f32; 2]], burn: [f32; 2]) -> Projectile {
-        Projectile { name, shape, mm, length_mm, grams, speed, form, load, barrels, burn }
+    const fn p(name: &'static str, shape: Shape, mm: f32, length_mm: f32, grams: f32, speed: f32, form: [f32; 3], load: [f32; 3], barrels: &'static [[f32; 2]], burn: [f32; 2], threads: &'static [Thread]) -> Projectile {
+        Projectile { name, shape, mm, length_mm, grams, speed, form, load, barrels, burn, threads }
     }
     [
-        p(".22 LR, 40 gr",                     RoundNose,  5.7,  11.7,     2.6,   330.0, [0.9, 0.0, 0.0], [16.0, 0.08, 0.2], &[], FAST),
-        p("9 mm NATO M882, 124 gr",            RoundNose,  9.017, 15.0,    8.04,  375.0, [0.9, 0.0, 0.0], [5.0, 0.39, 0.6], &[], FAST),
-        p("9 mm subsonic, 147 gr FMJ",         RoundNose,  9.017, 17.2,    9.53,  302.0, [1.0, 0.0, 0.0], [5.0, 0.23, 0.5], &[], FAST),
-        p(".357 Magnum, 158 gr soft point",    Bullet,     9.07, 17.5,    10.24,  376.0, [0.8, 0.0, 0.5], [4.0, 0.5, 1.3], &[], FAST),
-        p("5.56 NATO M855, 62 gr",             Bullet,     5.70, 23.0,     4.02,  940.0, [2.0, 0.45, 0.1], [20.0, 1.7, 1.7], B556, BURN_556),
-        p("6.5 Creedmoor, 140 gr match",       Bullet,     6.71, 35.0,     9.07,  825.0, [2.9, 0.65, 0.06], [24.0, 2.7, 3.1], B65, rifle(84.0)),
-        p("300 Blackout supersonic, 125 gr",   Bullet,     7.82, 25.0,     8.10,  675.0, [1.9, 0.0, 0.12], [16.0, 1.2, 1.4], B300, FAST),
-        p("300 Blackout subsonic, 220 gr",     Bullet,     7.82, 37.7,    14.26,  308.0, [2.1, 0.55, 0.1], [16.0, 0.65, 0.9], B300_SUB, FAST),
-        p("7.62x39 M43, 123 gr",               Bullet,     7.90, 26.8,     7.97,  715.0, [1.8, 0.5, 0.1], [16.3, 1.6, 2.0], B762X39, rifle(50.0)),
-        p("7.62 NATO M80, 147 gr",             Bullet,     7.82, 29.0,     9.53,  850.0, [2.0, 0.55, 0.08], [22.0, 3.0, 3.3], B762, rifle(67.0)),
+        p(".22 LR, 40 gr",                     RoundNose,  5.7,  11.7,     2.6,   330.0, [0.9, 0.0, 0.0], [16.0, 0.08, 0.2], &[], FAST, &[HALF_28]),
+        p("9 mm NATO M882, 124 gr",            RoundNose,  9.017, 15.0,    8.04,  375.0, [0.9, 0.0, 0.0], [5.0, 0.39, 0.6], &[], FAST, &[HALF_28, HALF_36, M13_5_LH]),
+        p("9 mm subsonic, 147 gr FMJ",         RoundNose,  9.017, 17.2,    9.53,  302.0, [1.0, 0.0, 0.0], [5.0, 0.23, 0.5], &[], FAST, &[HALF_28, HALF_36, M13_5_LH]),
+        p(".357 Magnum, 158 gr soft point",    Bullet,     9.07, 17.5,    10.24,  376.0, [0.8, 0.0, 0.5], [4.0, 0.5, 1.3], &[], FAST, &[FIVE_EIGHTHS_24, HALF_28]),
+        p("5.56 NATO M855, 62 gr",             Bullet,     5.70, 23.0,     4.02,  940.0, [2.0, 0.45, 0.1], [20.0, 1.7, 1.7], B556, BURN_556, &[HALF_28]),
+        p("6.5 Creedmoor, 140 gr match",       Bullet,     6.71, 35.0,     9.07,  825.0, [2.9, 0.65, 0.06], [24.0, 2.7, 3.1], B65, rifle(84.0), &[FIVE_EIGHTHS_24, THREE_QUARTERS_24]),
+        p("300 Blackout supersonic, 125 gr",   Bullet,     7.82, 25.0,     8.10,  675.0, [1.9, 0.0, 0.12], [16.0, 1.2, 1.4], B300, FAST, &[FIVE_EIGHTHS_24]),
+        p("300 Blackout subsonic, 220 gr",     Bullet,     7.82, 37.7,    14.26,  308.0, [2.1, 0.55, 0.1], [16.0, 0.65, 0.9], B300_SUB, FAST, &[FIVE_EIGHTHS_24]),
+        p("7.62x39 M43, 123 gr",               Bullet,     7.90, 26.8,     7.97,  715.0, [1.8, 0.5, 0.1], [16.3, 1.6, 2.0], B762X39, rifle(50.0), &[M14_LH, FIVE_EIGHTHS_24]),
+        p("7.62 NATO M80, 147 gr",             Bullet,     7.82, 29.0,     9.53,  850.0, [2.0, 0.55, 0.08], [22.0, 3.0, 3.3], B762, rifle(67.0), &[FIVE_EIGHTHS_24]),
     ]
 };
 
@@ -436,6 +480,7 @@ impl Projectile {
         }
     }
     pub fn apply(&self, c: &mut Config) {
+        c.thread = self.threads.first().copied();
         self.apply_barrel(c, self.usual());
         c.shape = self.shape;
         c.calibre_mm = self.mm;
@@ -453,6 +498,7 @@ impl Config {
             Scenario::Muzzle => Self {
                 charge: Charge::Barrel,
                 gas_length_mm: 550.0,
+                thread: Some(FIVE_EIGHTHS_24),
                 gas_k: 1500.0,
                 speed: 600.0,
                 domain_cal: 18.0,
@@ -639,6 +685,45 @@ impl Config {
     fn barrel_wall(&self, dx: f32) -> f32 {
         (0.4 * self.calibre()).max(4.5 * dx)
     }
+    /// Outside radius of the threaded end as simulated, m: true size unless the wall would be
+    /// too thin for the cells.
+    pub fn thread_radius(&self, dx: f32) -> f32 {
+        let true_size = self.thread.map_or(0.0, |t| 0.5e-3 * t.major);
+        // Two layers of cells for each side of the wall.
+        true_size.max(0.5 * self.calibre() + 3.2 * dx)
+    }
+    fn barrel_radius(&self, dx: f32) -> f32 {
+        let plain = 0.5 * self.calibre() + self.barrel_wall(dx);
+        // A shoulder for the part to rest against.
+        if self.thread.is_some() { plain.max(BARREL_RADIUS * 1e-3).max(self.thread_radius(dx) + 1.5e-3) } else { plain }
+    }
+    /// How far the threaded end of the barrel goes into the object, mm, up to its shoulder,
+    /// and whether the opening is about the size of the thread. `front` looks at the other
+    /// end of the object.
+    pub fn socket(&self, front: bool) -> (f32, bool) {
+        let (Some(o), Some(t)) = (&self.object, self.thread) else { return (0.0, false) };
+        let k = self.obj_scale;
+        // In mm of the file, from the part's centre.
+        let half = 0.5 * o.size[0];
+        let end = o.centre[0] + if front { half } else { -half };
+        let into = if front { -1.0 } else { 1.0 };
+        let ring = |depth: f32, r: f32, open: bool| {
+            (0..12).all(|i| {
+                let a = std::f32::consts::TAU * i as f32 / 12.0;
+                let d = o.distance([end + into * depth / k, o.centre[1] + r / k * a.cos(), o.centre[2] + r / k * a.sin()]);
+                (d > 0.0) == open
+            })
+        };
+        // Parts are drawn with the hole anywhere between the root and the crest of the thread.
+        let (inner, outer) = (0.95 * t.root(), 0.5 * t.major + 1.0);
+        let mut depth = 0.0;
+        while depth < THREAD_LENGTH && depth / k < o.size[0] && ring(depth + 0.25, inner, true) {
+            depth += 0.5;
+        }
+        // Near the mouth there may be a chamfer or a recess.
+        let snug = depth >= 3.0 && ring(0.6 * depth, outer, false);
+        (depth, snug)
+    }
     /// The built-in case whose layout suits the present set-up.
     fn layout(&self) -> Config {
         Self::preset(match self.charge {
@@ -667,6 +752,36 @@ impl Config {
     pub fn fit_workspace(&mut self, place: bool) {
         self.fit(place, 0.0);
     }
+    /// Turn a freshly opened part the right way round, and screw it on if its thread fits.
+    /// True when it does.
+    pub fn orient_object(&mut self) -> bool {
+        let Some(o) = &mut self.object else { return false };
+        o.align_with_flight();
+        if !self.has_barrel() {
+            return false;
+        }
+        let (rear, front) = (self.socket(false).1, self.socket(true).1);
+        if front && !rear {
+            if let Some(o) = &mut self.object {
+                o.flip_home();
+            }
+        }
+        if rear || front {
+            self.fit_onto_muzzle();
+        }
+        rear || front
+    }
+    /// Put the object over the end of the barrel as far as the thread goes in, in line with
+    /// the bore, or against the muzzle if it does not go in.
+    pub fn fit_onto_muzzle(&mut self) {
+        let into = self.socket(false).0 * 1e-3;
+        // Twice, because the size of the workspace and its cells may change.
+        for _ in 0..2 {
+            let muzzle = self.barrel_end * self.size()[0];
+            self.obj_mm = [self.obj_mm[0] + (muzzle - into - self.dx() - self.object_box()[0][0]) * 1e3, 0.0, 0.0];
+            self.fit_workspace(false);
+        }
+    }
     /// Extend the workspace if the object sticks out of it. Changes nothing otherwise.
     pub fn grow_workspace(&mut self) {
         let ([_, y0, z0], hi) = { let b = self.object_box(); (b[0], b[1]) };
@@ -679,7 +794,12 @@ impl Config {
         if place {
             self.obj_mm = [0.0; 3];
         }
-        let base = self.layout();
+        let mut base = self.layout();
+        let sound = self.sound_room && self.has_barrel();
+        if sound {
+            let k = base.domain_cal / 60.0;
+            (base.domain_cal, base.start, base.barrel_end) = (60.0, base.start * k + 0.12, base.barrel_end * k + 0.12);
+        }
         let cal = self.calibre();
         let base_len = base.domain_cal * cal;
         // Room for projectiles longer than the usual four diameters.
@@ -719,7 +839,7 @@ impl Config {
             };
             ahead = if place { front - start - lo[0] } else { 0.0 };
             if self.object.is_some() {
-                len = len.max(start + ahead + hi[0] + 4.0 * cal);
+                len = len.max(start + ahead + hi[0] + if sound { 16.0 } else { 4.0 } * cal);
             }
         }
         // With an object the workspace stays around it instead of trailing the projectile.
@@ -851,7 +971,7 @@ impl Config {
         };
         let barrel = if self.has_barrel() {
             let wall = self.barrel_wall(dx);
-            [wall + 2.0 * dx, self.barrel_end * size[0], 0.5 * cal, 0.5 * cal + wall]
+            [wall + 2.0 * dx, self.barrel_end * size[0], 0.5 * cal, self.barrel_radius(dx)]
         } else {
             [0.0; 4]
         };
@@ -887,7 +1007,11 @@ impl Config {
             body_mesh: MeshSlot::new(self.active_body(), self.body_scale(), self.aoa(), true),
             obj_mesh: MeshSlot::new(self.object.as_ref(), self.object_scale(), 0.0, false),
             obj: [self.object_centre()[1], self.object_centre()[2], self.obj_mass_g * 1e-3, self.obj_free as u32 as f32],
-            column: self.column().map_or([0.0; 4], |(n, h)| [n as f32, h, n as f32 * h, 0.0]),
+            column: self.column().map_or([0.0, 0.0, 0.0, self.barrel_wall(dx)], |(n, h)| [n as f32, h, n as f32 * h, self.barrel_wall(dx)]),
+            thread: self.thread.filter(|_| self.has_barrel()).map_or([0.0; 4], |t| {
+                let hand = if t.left_hand { -1.0 } else { 1.0 };
+                [self.thread_radius(dx), THREAD_LENGTH * 1e-3, hand * t.pitch * 1e-3, 0.61 * t.pitch * 1e-3]
+            }),
             mics: std::array::from_fn(|i| self.pickup(i).map_or([0.0; 4], |p| [p.at[0], p.at[1], p.at[2], 1.0])),
             hit: [(self.collide && self.object.is_some() && !self.no_body) as u32 as f32, self.bounce, 0.0, 0.0],
         }

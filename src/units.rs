@@ -12,6 +12,8 @@ pub enum Units {
 pub enum Quantity {
     /// mm
     Length,
+    /// m
+    Distance,
     /// g, shown in grains
     Mass,
     /// g, shown in pounds
@@ -59,6 +61,7 @@ impl Units {
         match self {
             Units::Metric => match q {
                 Length => u(1.0, 0.0, "mm", 1),
+                Distance => u(1.0, 0.0, "m", 2),
                 Mass | HeavyMass => u(1.0, 0.0, "g", 1),
                 Speed => u(1.0, 0.0, "m/s", 1),
                 Kelvin => u(1.0, 0.0, "K", 0),
@@ -71,6 +74,7 @@ impl Units {
             },
             Units::Imperial => match q {
                 Length => u(1.0 / 25.4, 0.0, "in", 3),
+                Distance => u(1.0 / 0.3048, 0.0, "ft", 2),
                 Mass => u(15.432_358, 0.0, "gr", 1),
                 HeavyMass => u(1.0 / 453.592_37, 0.0, "lb", 3),
                 Speed => u(1.0 / 0.3048, 0.0, "ft/s", 0),
@@ -136,6 +140,7 @@ mod tests {
         let i = Units::Imperial;
         for (q, stored, text) in [
             (Length, 25.4, "1.000 in"),
+            (Distance, 1.0, "3.28 ft"),
             (Mass, 4.02, "62.0 gr"),
             (HeavyMass, 907.185, "2.000 lb"),
             (Speed, 940.0, "3084 ft/s"),

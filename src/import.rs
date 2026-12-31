@@ -158,6 +158,61 @@ impl Import {
         self.home = self.rows;
         self.reset_turn();
     }
+    /// Line the part up with the direction of flight: the longest side, or, when the two
+    /// longest are alike as for a plate or a short round part, the side that differs.
+    pub fn align_with_flight(&mut self) {
+        let s = self.solid.size;
+        let mut order = [0, 1, 2];
+        order.sort_by(|&a, &b| s[b].total_cmp(&s[a]));
+        let alike = |a: usize, b: usize| (s[a] - s[b]).abs() < 0.05 * s[a].max(s[b]);
+        let axis = if !alike(order[0], order[1]) {
+            order[0]
+        } else if !alike(order[1], order[2]) {
+            order[2]
+        } else {
+            0 // a cube or ball: as in the file
+        };
+        self.rows = UPRIGHT;
+        match axis {
+            1 => self.turn(2, -90.0),
+            2 => self.turn(1, 90.0),
+            _ => {}
+        }
+        self.home = self.rows;
+        self.reset_turn();
+    }
+    /// Turn end for end and call that the start position.
+    pub fn flip_home(&mut self) {
+        self.turn(1, 180.0);
+        self.home = self.rows;
+        self.reset_turn();
+    }
+    /// Distance in mm from the surface (negative inside) at a place in mm from the part's
+    /// centre, along the workspace axes.
+    pub fn distance(&self, p: [f32; 3]) -> f32 {
+        let s = &self.solid;
+        let q: [f32; 3] = std::array::from_fn(|a| {
+            let file: f64 = (0..3).map(|k| self.rows[k][a] * p[k] as f64).sum();
+            file as f32 / s.voxel + 0.5 * s.dims[a] as f32 - 0.5
+        });
+        if (0..3).any(|a| q[a] < 0.0 || q[a] > (s.dims[a] - 1) as f32) {
+            return 3.0 * s.voxel; // beyond the field, so outside
+        }
+        let low: [usize; 3] = std::array::from_fn(|a| (q[a] as usize).min(s.dims[a] as usize - 2));
+        let mut sum = 0.0;
+        for m in 0..8 {
+            let (mut i, mut stride, mut w) = (0, 1, 1.0);
+            for a in 0..3 {
+                let up = m >> a & 1;
+                let f = q[a] - low[a] as f32;
+                i += (low[a] + up) * stride;
+                stride *= s.dims[a] as usize;
+                w *= if up == 1 { f } else { 1.0 - f };
+            }
+            sum += w * s.sdf[i];
+        }
+        sum * s.voxel
+    }
     pub fn turns(&self) -> [f32; 3] {
         self.turns
     }

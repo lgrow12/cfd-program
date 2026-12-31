@@ -42,7 +42,8 @@ fn replay_matches_what_was_shown() {
         }
         for (old, new) in a.1.iter().zip(&b.1) {
             let v = (old[0] * old[0] + old[1] * old[1] + old[2] * old[2]).sqrt();
-            assert!((v - new[0]).abs() <= 0.002 * v + 0.01, "speed {v} {}", new[0]);
+            assert!((v - new[0].abs()).abs() <= 0.002 * v + 0.01, "speed {v} {}", new[0]);
+            assert_eq!(old[0] < -0.3 * v, new[0] < 0.0, "gas flowing back");
         }
     }
     println!("replayed moments at {:?} us", times.iter().map(|t| t * 1e6).collect::<Vec<_>>());

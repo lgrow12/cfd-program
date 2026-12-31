@@ -1,52 +1,12 @@
 //! Narrow passages in imported parts must stay open and carry the right amount of gas.
 
+mod common;
+
+use common::blocks;
 use projectile_cfd::config::*;
 use projectile_cfd::import::*;
 use projectile_cfd::sim::Sim;
 use std::sync::Arc;
-
-type V3 = [f64; 3];
-
-/// Surface of the boxes between the grid lines `cuts` for which `solid` says so.
-fn blocks(cuts: [&[f64]; 3], solid: impl Fn([usize; 3]) -> bool) -> Vec<[V3; 3]> {
-    let n = cuts.map(|c| c.len() - 1);
-    let filled = |c: [isize; 3]| (0..3).all(|a| c[a] >= 0 && c[a] < n[a] as isize) && solid(c.map(|v| v as usize));
-    let mut tris = Vec::new();
-    for i in 0..n[0] as isize {
-        for j in 0..n[1] as isize {
-            for k in 0..n[2] as isize {
-                let c = [i, j, k];
-                if !filled(c) {
-                    continue;
-                }
-                for a in 0..3 {
-                    let (b, d) = ((a + 1) % 3, (a + 2) % 3);
-                    for side in [0, 1] {
-                        let mut next = c;
-                        next[a] += 2 * side - 1;
-                        if filled(next) {
-                            continue;
-                        }
-                        let at = |u: isize, v: isize| {
-                            let mut p = [0.0; 3];
-                            p[a] = cuts[a][(c[a] + side) as usize];
-                            p[b] = cuts[b][(c[b] + u) as usize];
-                            p[d] = cuts[d][(c[d] + v) as usize];
-                            p
-                        };
-                        let q = [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
-                        if side == 1 {
-                            tris.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
-                        } else {
-                            tris.extend([[q[0], q[2], q[1]], [q[0], q[3], q[2]]]);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    tris
-}
 
 /// A 110 x 110 x 20 mm plate with `count` slots, `width` wide with `wall` between them.
 fn slotted(width: f64, wall: f64, count: usize) -> Solid {

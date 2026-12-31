@@ -26,7 +26,8 @@ struct Params {
     obj_mesh: MeshSlot,        // imported object in the flow
     obj: vec4<f32>,            // centre y, centre z, mass, 1 when free to move
     hit: vec4<f32>,            // 1 when the projectile can hit it, bounce (0..1), -, -
-    column: vec4<f32>,         // gas column behind the drawn barrel: cells (0: none), cell length, whole length, -
+    column: vec4<f32>,         // gas column behind the drawn barrel: cells (0: none), cell length, whole length, thickness of the breech wall
+    thread: vec4<f32>,         // threaded end of the barrel: radius, length (0: none), pitch (negative: left-hand), depth
     mics: array<vec4<f32>, 4>, // places where pressure is recorded every step; w: 1 when in use
 };
 
@@ -100,9 +101,14 @@ fn sd_box2(p: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>) -> f32 {
 fn sd_barrel(p: vec3<f32>) -> f32 {
     if (P.barrel.y <= P.barrel.x) { return 1e9; }
     let q = vec2<f32>(p.x + g_barrel, length(p.yz - P.body.xy));
-    let wall = P.barrel.w - P.barrel.z;
-    let back = P.barrel.x - wall;
-    let tube = sd_box2(q, vec2<f32>(back, P.barrel.z), vec2<f32>(P.barrel.y, P.barrel.w));
+    let back = P.barrel.x - P.column.w;
+    // A thinner end with the thread on it, up to the shoulder. The tubes overlap so that no
+    // seam is left between them.
+    let shoulder = P.barrel.y - P.thread.y;
+    var tube = sd_box2(q, vec2<f32>(back, P.barrel.z), vec2<f32>(shoulder, P.barrel.w));
+    if (P.thread.y > 0.0) {
+        tube = min(tube, sd_box2(q, vec2<f32>(back, P.barrel.z), vec2<f32>(P.barrel.y, P.thread.x)));
+    }
     let breech = sd_box2(q, vec2<f32>(back, -P.barrel.w), vec2<f32>(P.barrel.x, P.barrel.w));
     return min(tube, breech);
 }
