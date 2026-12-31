@@ -23,9 +23,15 @@ or Vulkan. To build it again after changing the code (needs Rust):
   long with a shoulder behind it. Others, or none, are in the list. The gas sees a smooth
   end of the right size; the ridges are only drawn. On coarse grids the end is drawn
   thicker than it is, because its wall must be about 3 cells thick.
-- **Metric or imperial**: buttons at the top left. They change every slider, read-out,
-  plot and saved CSV file, not the simulation, and are remembered in `units.txt` next to
-  the program. In imperial, type values in the unit shown (in, gr, ft/s, psi, °F, lbf).
+- **Settings**: a tab at the top of the left panel, or a button in the top bar. Choose the
+  layout, units, simulation speed, replay speed and timeline memory. Changes are saved at
+  once in `settings.txt` next to the program and do not restart the run.
+- **Layouts**: *Original* has every control in view, as described below. *One panel* has
+  tabs for set-up, view, results and settings. *Top bar* opens one panel at a time and can
+  give the 3D view the whole window. In both, less-used controls are folded away, "Replay"
+  is the same as "Play review", and the results show all numbers and graphs together.
+- **Metric or imperial**: in the settings, and at the top left in the original layout. They
+  change every slider, read-out, plot and saved CSV file, not the simulation. In imperial, type values in the unit shown (in, gr, ft/s, psi, °F, lbf).
 - **STL and STEP files**: open one as an "Object in the flow", or choose "Imported
   shape" as the projectile. Dropping a file on the window adds it as an object.
   Parts keep the size in the file and the workspace grows around them. STL files
@@ -191,7 +197,7 @@ Known limits:
   the program warns below 8. A higher grid or a smaller part helps.
 - The timeline keeps about 40 to 80 moments per run on the Medium grid with the
   standard 1 GB of graphics memory, spread over the whole run. For finer steps raise
-  "Timeline memory" under "Workspace and accuracy". Restarting clears it.
+  "Timeline memory" in the settings. Restarting clears it.
 - STEP files can use surfaces the reader does not support; the program says so, and
   STL then works.
 - The barrel is round, so an imported projectile that is not round will leak gas.
@@ -209,6 +215,8 @@ Known limits:
 - `src/record.rs`, `src/shaders/record.wgsl`: the timeline recording
 - `src/sim.rs`, `src/shaders/solver.wgsl`: the solver
 - `src/render.rs`, `src/shaders/render.wgsl`: the 3D view
-- `src/app.rs`: the window
+- `src/app.rs`: the window; `src/app/panels.rs`: controls shared by the layouts;
+  `src/app/layouts.rs`: the layouts, results and settings tabs
+- `src/settings.rs`: the saved settings
 - `tests/`: the checks above
 - `examples/make_samples.rs`: writes the parts in `samples/`

@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use eframe::{egui, egui_wgpu, wgpu};
 use projectile_cfd::config::{Quality, Scenario};
+use projectile_cfd::settings::Layout;
 use projectile_cfd::sim::Sim;
 use projectile_cfd::units::Units;
 
 /// `--shot out.png [--scenario N] [--time microseconds] [--field N]
 /// [--quality 0-5] [--side] [--slice] [--library N] [--barrel N]
-/// [--units metric|imperial] [--review 0-1]
+/// [--units metric|imperial] [--review 0-1] [--layout 0-2] [--tab 0-6]
+/// [--size width height]
 /// [--view 0-5] [--hide-projectile] [--compare] [--sound-room] [--on-muzzle]
 /// [--drag x0 y0 x1 y1]... [--object file] [--projectile file]`
 /// runs a case, saves a picture of the window and quits.
@@ -33,6 +35,12 @@ fn parse_args() -> app::Options {
             "--library" => o.library = Some(num() as usize),
             "--barrel" => o.barrel = Some(num() as usize),
             "--units" => o.units = args.next().and_then(|v| Units::ALL.into_iter().find(|u| u.name().eq_ignore_ascii_case(&v))),
+            "--layout" => o.layout = Some(Layout::ALL[(num() as usize).min(Layout::ALL.len() - 1)]),
+            "--tab" => o.tab = Some(num() as usize),
+            "--size" => {
+                let s = [num(), num()];
+                o.size = Some(s);
+            }
             "--view" => o.model = num() as usize,
             "--compare" => o.compare = true,
             "--on-muzzle" => o.on_muzzle = true,
@@ -57,7 +65,7 @@ fn main() -> eframe::Result {
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Projectile CFD")
-            .with_inner_size([1440.0, 860.0])
+            .with_inner_size(options.size.unwrap_or([1440.0, 860.0]))
             .with_min_inner_size([960.0, 600.0]),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: egui_wgpu::WgpuConfiguration {

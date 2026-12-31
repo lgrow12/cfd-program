@@ -5,3 +5,4 @@ pub mod render;
 pub mod sim;
 pub mod units;
 pub mod sound;
+pub mod settings;
