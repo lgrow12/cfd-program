@@ -1,3 +1,5 @@
 /target
 *.csv
 
+/Projectile CFD.exe
+/units.txt
