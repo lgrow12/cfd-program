@@ -36,6 +36,11 @@ struct Params {
 @group(0) @binding(8) var obj_sdf: texture_3d<f32>;
 @group(0) @binding(9) var sdf_samp: sampler;
 
+// What the set-up contains. The solver is built with these switched off where they can be:
+// leaving the code out makes it about a quarter faster on integrated graphics.
+override HAS_OBJECT: bool = true;    // an imported object in the flow
+override HAS_MESH_BODY: bool = true; // an imported projectile
+
 var<private> g_bx: f32;      // projectile centre x in the window
 var<private> g_ox: f32;      // object centre x in the window
 var<private> g_barrel: f32;  // window displacement, moves the barrel backwards
@@ -78,13 +83,13 @@ fn sd_mesh(t: texture_3d<f32>, m: MeshSlot, rel: vec3<f32>) -> f32 {
 }
 
 fn sd_object(p: vec3<f32>) -> f32 {
-    if (P.obj_mesh.r2.w < 0.5) { return 1e9; }
+    if (!HAS_OBJECT || P.obj_mesh.r2.w < 0.5) { return 1e9; }
     return sd_mesh(obj_sdf, P.obj_mesh, p - vec3<f32>(g_ox, P.obj.x, P.obj.y));
 }
 
 fn sd_body(p: vec3<f32>) -> f32 {
     let rel = p - vec3<f32>(g_bx, P.body.x, P.body.y);
-    if (P.body_mesh.r2.w > 0.5) { return sd_mesh(body_sdf, P.body_mesh, rel); }
+    if (HAS_MESH_BODY && P.body_mesh.r2.w > 0.5) { return sd_mesh(body_sdf, P.body_mesh, rel); }
     let ax = dot(rel, body_axis());
     let r = length(rel - ax * body_axis());
     // Cheap lower bound away from the surface.

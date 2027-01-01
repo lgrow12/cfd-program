@@ -38,8 +38,14 @@ var<private> g_shift: i32;
 
 const FORCE_SCALE: f32 = 512.0;
 const OBJ_FORCE_SCALE: f32 = 64.0; // objects have many more faces; avoids integer overflow
+/// Pressure that forces are counted in. The sums are whole numbers of 32 bits, which gas at
+/// far more than a thousand times the surrounding pressure would overflow.
+fn force_unit() -> f32 { return max(P.amb.y, select(0.0, 1e-3 * P.gas.y, P.charge.x > 0.5)); }
 const PR: f32 = 0.72;
 const SIGMA: f32 = 5.670374e-8;
+
+/// Do two cells hold the very same gas?
+fn alike(p: Cell, q: Cell) -> bool { return all(p.a == q.a) && all(p.b.xy == q.b.xy); }
 
 struct Prim { rho: f32, p: f32, y: f32, u: vec3<f32> };
 
@@ -78,6 +84,7 @@ fn to_cell(w: Prim, sdf: f32, sensor: f32) -> Cell {
     c.b = vec4<f32>(energy(w), w.rho * w.y, sdf, sensor);
     return c;
 }
+fn ambient_sound() -> f32 { return sqrt(P.grid.z * P.amb.y / P.amb.x); }
 fn ambient() -> Prim { return Prim(P.amb.x, P.amb.y, 0.0, vec3<f32>(0.0)); }
 
 // Outer boundary: zero gradient (gas leaves freely) or a reflecting ground.
@@ -155,7 +162,7 @@ fn column_state(i: i32) -> Prim {
 /// Mean state of the first layer of gas cells in front of the breech.
 fn breech_state(ok: ptr<function, bool>) -> Prim {
     // A cell centred right on the breech face counts as solid, so the gas may start one later.
-    let i = i32(ceil(P.barrel.x / P.grid.x - 0.51)) - i32(C.shift);
+    let i = i32(ceil(P.barrel.x / P.grid.x - 0.51)) - i32(C.shift - C.pending); // `src` is from before the workspace moved
     let w = layer_state(i, ok);
     if (*ok) { return w; }
     return layer_state(i + 1, ok);
@@ -277,7 +284,7 @@ fn voxel() -> f32 { return P.obj_mesh.r1.w * P.obj_mesh.r0.w; }
 
 /// Is there a wall between cell `a` and the next one along `axis`?
 fn shut(a: vec3<i32>, axis: i32) -> bool {
-    if (P.obj_mesh.r2.w < 0.5) { return false; }
+    if (!HAS_OBJECT || P.obj_mesh.r2.w < 0.5) { return false; }
     let p = centre(a);
     var q = p;
     q[axis] += P.grid.x;
@@ -325,7 +332,7 @@ fn mirror(w: Prim, vw: f32) -> Prim {
 /// Did the moving object pass over this point during the last step?
 fn swept(x: vec3<f32>) -> bool {
     let move_x = C.obj_v * C.dt;
-    if (move_x == 0.0 || P.obj_mesh.r2.w < 0.5) { return false; }
+    if (!HAS_OBJECT || move_x == 0.0 || P.obj_mesh.r2.w < 0.5) { return false; }
     for (var i = 1; i <= 4; i++) {
         if (sd_object(x + vec3<f32>(move_x * f32(i) / 4.0, 0.0, 0.0)) <= 0.0) { return true; }
     }
@@ -363,7 +370,7 @@ fn prepare(gid: vec3<u32>, first: bool) {
     var force = vec3<f32>(0.0);
     var push = vec3<f32>(0.0);
     let near = first && db < 2.0 * dx;
-    let near_obj = dob < dx + 2.0 * voxel();
+    let near_obj = HAS_OBJECT && dob < dx + 2.0 * voxel();
     for (var a = 0; a < 3; a++) {
         for (var side = -1; side <= 1; side += 2) {
             var o = vec3<i32>(0);
@@ -376,23 +383,27 @@ fn prepare(gid: vec3<u32>, first: bool) {
                 continue;
             }
             if (d < 2.0 * dx && solid(xn) <= 0.0) { continue; }
-            let pn = to_prim(fetch(c + o)).p;
+            let other = fetch(c + o);
+            if (alike(cell, other)) { continue; }
+            let pn = to_prim(other).p;
             s = max(s, abs(pn - w.p) / min(pn, w.p));
         }
     }
     dst[idx(c)] = Cell(cell.a, vec4<f32>(cell.b.xy, d, smoothstep(0.25, 0.9, s)));
     if (first) {
         let speed = (dot(abs(w.u), vec3<f32>(1.0)) + 3.0 * sqrt(sound2(w))) / dx;
-        let bits = bitcast<u32>(speed);
-        if (bits > atomicLoad(&C.max_wave)) { atomicMax(&C.max_wave, bits); }
+        // No look before the update: some Intel drivers lose updates to a value that is
+        // also read with atomicLoad in the same pass, which gave wrong steps and forces.
+        // `control` allows for undisturbed gas by itself, which spares most cells the wait.
+        if (speed > 3.0 * ambient_sound() / dx) { atomicMax(&C.max_wave, bitcast<u32>(speed)); }
         if (near) {
-            let q = vec3<i32>(round(force / P.amb.y * FORCE_SCALE));
+            let q = vec3<i32>(round(force / force_unit() * FORCE_SCALE));
             if (q.x != 0) { atomicAdd(&C.fx, q.x); }
             if (q.y != 0) { atomicAdd(&C.fy, q.y); }
             if (q.z != 0) { atomicAdd(&C.fz, q.z); }
         }
         if (near_obj) {
-            let q = vec3<i32>(round(push / P.amb.y * OBJ_FORCE_SCALE));
+            let q = vec3<i32>(round(push / force_unit() * OBJ_FORCE_SCALE));
             if (q.x != 0) { atomicAdd(&C.ox, q.x); }
             if (q.y != 0) { atomicAdd(&C.oy, q.y); }
             if (q.z != 0) { atomicAdd(&C.oz, q.z); }
@@ -480,14 +491,14 @@ fn control() {
     C.obj_x -= f32(C.pending) * dx;
     C.shift += C.pending;
 
-    let c0 = sqrt(P.grid.z * P.amb.y / P.amb.x);
+    let c0 = ambient_sound();
     let wave = max(bitcast<f32>(atomicExchange(&C.max_wave, 0u)), (max(abs(C.vx), abs(C.obj_v)) + 3.0 * c0) / dx);
     var dt = P.grid.y / wave;
     if (C.steps < 20u) { dt *= 0.2; } // soften the impulsive start
     C.dt = dt;
     move_column(dt);
 
-    let unit = P.amb.y * dx * dx / FORCE_SCALE;
+    let unit = force_unit() * dx * dx / FORCE_SCALE;
     var f = vec3<f32>(f32(atomicExchange(&C.fx, 0)), f32(atomicExchange(&C.fy, 0)),
                       f32(atomicExchange(&C.fz, 0))) * unit;
     if (P.jet.w > 0.0) {
@@ -496,7 +507,7 @@ fn control() {
     C.drag = -f.x; C.lift = f.y; C.side = f.z;
     if (P.follow.z > 0.5) { C.vx += f.x / P.body2.x * dt; }
 
-    let ounit = P.amb.y * dx * dx / OBJ_FORCE_SCALE;
+    let ounit = force_unit() * dx * dx / OBJ_FORCE_SCALE;
     let push = vec3<f32>(f32(atomicExchange(&C.ox, 0)), f32(atomicExchange(&C.oy, 0)),
                          f32(atomicExchange(&C.oz, 0))) * ounit;
     C.push_x = push.x; C.push_y = push.y; C.push_z = push.z;
@@ -633,17 +644,21 @@ fn unswiz(u: vec3<f32>, a: i32) -> vec3<f32> {
 fn advance(c: vec3<i32>, me: Cell) -> Cell {
     let k = C.dt / P.grid.x;
     var out = me;
-    let near_obj = sd_object(centre(c)) < 2.0 * P.grid.x + 2.0 * voxel();
+    let near_obj = HAS_OBJECT && sd_object(centre(c)) < 2.0 * P.grid.x + 2.0 * voxel();
     for (var a = 0; a < 3; a++) {
         var o = vec3<i32>(0);
         o[a] = 1;
         let cm = fetch(c - o);
         let cp = fetch(c + o);
-        var w0 = swiz(to_prim(fetch(c - 2 * o)), a);
+        let cmm = fetch(c - 2 * o);
+        let cpp = fetch(c + 2 * o);
+        // Gas that is the same along this axis stays as it is; often most of the workspace.
+        if (!near_obj && alike(me, cm) && alike(me, cp) && alike(me, cmm) && alike(me, cpp)) { continue; }
+        var w0 = swiz(to_prim(cmm), a);
         var w1 = swiz(to_prim(cm), a);
         let w2 = swiz(to_prim(me), a);
         var w3 = swiz(to_prim(cp), a);
-        var w4 = swiz(to_prim(fetch(c + 2 * o)), a);
+        var w4 = swiz(to_prim(cpp), a);
         // Beyond a wall of the object, use the mirror image of the gas on this side.
         let vw = select(0.0, C.obj_v, a == 0);
         var shut_l = false; var shut_r = false;
@@ -700,7 +715,7 @@ fn radiate(c: Cell) -> Cell {
     let w = to_prim(c);
     let t = temperature(w);
     if (t <= P.amb.w || w.y < 1e-4) { return c; }
-    let loss = 4.0 * P.gas.w * w.y * SIGMA * (pow(t, 4.0) - pow(P.amb.w, 4.0)) * C.dt;
+    let loss = 4.0 * P.gas.w * w.y * SIGMA * (t * t * t * t - P.amb.w * P.amb.w * P.amb.w * P.amb.w) * C.dt;
     var o = c;
     o.b.x -= min(loss, 0.5 * w.p * e_per_p(w.rho, w.y) * (1.0 - P.amb.w / t));
     return o;
@@ -754,10 +769,10 @@ fn export_fields(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (cell.b.z > 0.0) {
         let tb = bitcast<u32>(t);
         // Slivers squeezed between two walls can be spuriously hot: leave them out.
-        if (cell.b.z > 0.5 * P.grid.x && tb > atomicLoad(&C.max_t)) { atomicMax(&C.max_t, tb); }
-        if (tb < atomicLoad(&C.min_t)) { atomicMin(&C.min_t, tb); }
+        if (cell.b.z > 0.5 * P.grid.x) { atomicMax(&C.max_t, tb); }
+        atomicMin(&C.min_t, tb);
         let pb = bitcast<u32>(w.p);
-        if (pb > atomicLoad(&C.max_p)) { atomicMax(&C.max_p, pb); }
+        atomicMax(&C.max_p, pb);
     }
     if (all(gid == P.probe.xyz)) {
         C.probe_t = t; C.probe_p = w.p; C.probe_v = length(w.u); C.probe_y = w.y;

@@ -161,20 +161,34 @@ impl Recorder {
         pass.dispatch_workgroups(x.div_ceil(8), y.div_ceil(8), z.div_ceil(4));
     }
 
+    /// Room for one more moment. If the graphics card has no more, make do with what there is.
+    fn more_memory(&mut self) -> Option<wgpu::Buffer> {
+        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let data = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("recorded moment"),
+            size: self.field_bytes() + CTRL_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if pollster::block_on(self.device.pop_error_scope()).is_none() {
+            return Some(data);
+        }
+        self.budget = self.memory();
+        if self.capacity() < 4 {
+            self.release();
+            return None;
+        }
+        self.thin();
+        self.spare.pop()
+    }
+
     /// Keep the fields now on display, which belong to `step`.
     pub fn take(&mut self, step: u32, tex: &[wgpu::TextureView; 2], ctrl: &wgpu::Buffer) {
         if self.moments.len() >= self.capacity() {
             self.thin();
         }
         self.next = step + self.interval;
-        let data = self.spare.pop().unwrap_or_else(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("recorded moment"),
-                size: self.field_bytes() + CTRL_BYTES,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
+        let Some(data) = self.spare.pop().or_else(|| self.more_memory()) else { return };
         let stamp = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("recorded read-outs"),
             size: CTRL_BYTES,

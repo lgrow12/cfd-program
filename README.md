@@ -70,7 +70,10 @@ or Vulkan. To build it again after changing the code (needs Rust):
 - **Bottom bar**: run/pause (or Space), single step, restart, save a picture or
   the plotted data as CSV. Files go in the folder the program was started from.
 
-If it is slow, use a lower grid under "Workspace and accuracy". If you want finer
+If it is slow, use a lower grid under "Workspace and accuracy". On integrated graphics
+start with "Low": about 17 ms per step on an Intel UHD 630, where "Medium" needs over three
+times that. When the 3D view itself is slow to draw it has fewer pixels while things move, and
+all of them as soon as they stop. If you want finer
 detail, use a higher one.
 
 **Parts with small channels**: the panel shows the narrowest gaps found in the part and
@@ -160,6 +163,8 @@ barrel:
 | Hot and cold gas at equal pressure | stay at rest, pressure within 0.1% |
 | Imported sphere against the built-in one | same drag within 1% |
 | Impact with a movable object | momentum conserved |
+| The same run on every graphics card in the computer | same within 0.1% |
+| Barrel gas at 30,000 times the surrounding pressure | force within 2% |
 | Timeline against what was first shown | temperature and pressure identical |
 | Volume and size of STEP and STL parts | within 1% |
 
@@ -219,4 +224,5 @@ Known limits:
   `src/app/layouts.rs`: the layouts, results and settings tabs
 - `src/settings.rs`: the saved settings
 - `tests/`: the checks above
+- `examples/bench.rs`: times the solver and the 3D view on each graphics card
 - `examples/make_samples.rs`: writes the parts in `samples/`

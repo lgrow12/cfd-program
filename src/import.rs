@@ -432,6 +432,9 @@ const THIN: f64 = 1.5;
 /// Walls that slip between the points of the field would vanish. `thin` lists points beside
 /// such walls with how far the surface there has to move out, in voxels.
 fn thicken(sdf: &mut [f32], n: [usize; 3], thin: &[(usize, f32)]) {
+    if thin.is_empty() {
+        return;
+    }
     let mut grow = vec![0f32; sdf.len()];
     for &(c, g) in thin {
         let p = [c % n[0], c / n[0] % n[1], c / (n[0] * n[1])];

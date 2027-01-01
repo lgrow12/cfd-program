@@ -1,6 +1,6 @@
 //! Owns the GPU buffers and compute pipelines and advances the flow.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -95,8 +95,12 @@ impl Ctrl {
     }
 }
 
+/// What the solver has to allow for: an imported projectile and an imported object.
+type Contents = [bool; 2];
+
 #[derive(Clone)]
 struct Pipelines {
+    contents: Contents,
     init: wgpu::ComputePipeline,
     ghost1: wgpu::ComputePipeline,
     control: wgpu::ComputePipeline,
@@ -115,13 +119,19 @@ pub struct Sim {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
+    pipe_layout: wgpu::PipelineLayout,
+    module: wgpu::ShaderModule,
     pipes: Pipelines,
+    /// Those built earlier for other contents.
+    other_pipes: Vec<Pipelines>,
     pub cfg: Config,
     dims: [u32; 3],
     pub params: wgpu::Buffer,
     ctrl: wgpu::Buffer,
     /// Positions and read-outs belonging to the fields on display, live or recorded.
     pub view_ctrl: wgpu::Buffer,
+    /// Goes up whenever what is on display may have changed.
+    pub revision: Arc<AtomicU64>,
     pub record: Recorder,
     /// Barrel and microphone pressures of every step read back so far.
     pub trace: Vec<Trace>,
@@ -256,11 +266,18 @@ fn make_groups(
     [(0, 2), (2, 0)].map(|(a, c)| [group(a, a, 1), group(1, 1, c), group(c, c, a), group(a, 1, c)])
 }
 
+/// Whether the card last asked for shares the processor's memory. A `wgpu::Device` does not
+/// tell, and the view wants to know.
+pub(crate) static INTEGRATED: AtomicBool = AtomicBool::new(false);
+
 impl Sim {
     /// Limits the solver needs; big grids exceed the WebGPU default buffer sizes.
     pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+        INTEGRATED.store(adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu, Ordering::Relaxed);
         wgpu::DeviceDescriptor {
             label: Some("projectile-cfd"),
+            // To see how long drawing takes; the program works without.
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             required_limits: adapter.limits(),
             ..Default::default()
         }
@@ -280,18 +297,27 @@ impl Sim {
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, cfg: &Config) -> Self {
-        let (layout, pipes) = Self::compile(device);
+        let (layout, pipe_layout, module) = Self::prepare(device);
+        let pipes = Self::compile(device, &pipe_layout, &module, Self::contents(cfg));
         let fields = make_fields(device, cfg.dims());
-        Self::assemble(device, queue, layout, pipes, fields, cfg)
+        Self::assemble(device, queue, (layout, pipe_layout, module), pipes, fields, cfg)
     }
 
     /// A second simulation on the same graphics card, or nothing if it has no room.
     pub fn twin(&self, cfg: &Config) -> Option<Self> {
         let fields = self.try_fields(cfg.dims())?;
-        Some(Self::assemble(&self.device, &self.queue, self.layout.clone(), self.pipes.clone(), fields, cfg))
+        let shared = (self.layout.clone(), self.pipe_layout.clone(), self.module.clone());
+        let contents = Self::contents(cfg);
+        let known = std::iter::once(&self.pipes).chain(&self.other_pipes).find(|p| p.contents == contents);
+        let pipes = known.cloned().unwrap_or_else(|| Self::compile(&self.device, &self.pipe_layout, &self.module, contents));
+        Some(Self::assemble(&self.device, &self.queue, shared, pipes, fields, cfg))
     }
 
-    fn compile(device: &wgpu::Device) -> (wgpu::BindGroupLayout, Pipelines) {
+    fn contents(cfg: &Config) -> Contents {
+        Self::solids(cfg).map(|s| s.is_some())
+    }
+
+    fn prepare(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::PipelineLayout, wgpu::ShaderModule) {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("solver"),
             source: wgpu::ShaderSource::Wgsl(format!("{COMMON_WGSL}\n{SOLVER_WGSL}").into()),
@@ -334,17 +360,24 @@ impl Sim {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
+        (layout, pl, module)
+    }
+
+    fn compile(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, contents: Contents) -> Pipelines {
+        let [body, object] = contents.map(|c| c as u32 as f64);
+        let constants = [("HAS_MESH_BODY", body), ("HAS_OBJECT", object)];
         let pipe = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&pl),
-                module: &module,
+                layout: Some(layout),
+                module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
                 cache: None,
             })
         };
-        let pipes = Pipelines {
+        Pipelines {
+            contents,
             init: pipe("init"),
             ghost1: pipe("ghost1"),
             control: pipe("control"),
@@ -352,14 +385,13 @@ impl Sim {
             ghost2: pipe("ghost2"),
             stage2: pipe("stage2"),
             export: pipe("export_fields"),
-        };
-        (layout, pipes)
+        }
     }
 
     fn assemble(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layout: wgpu::BindGroupLayout,
+        (layout, pipe_layout, module): (wgpu::BindGroupLayout, wgpu::PipelineLayout, wgpu::ShaderModule),
         pipes: Pipelines,
         (cells, tex): ([wgpu::Buffer; 3], [wgpu::TextureView; 2]),
         cfg: &Config,
@@ -391,12 +423,16 @@ impl Sim {
             device: device.clone(),
             queue: queue.clone(),
             layout,
+            pipe_layout,
+            module,
             pipes,
+            other_pipes: Vec::new(),
             cfg: cfg.clone(),
             dims,
             params,
             ctrl,
             view_ctrl: storage(device, "view ctrl", ctrl_size),
+            revision: Arc::default(),
             record: Recorder::new(device, queue),
             trace: Vec::new(),
             traced: 0,
@@ -452,6 +488,13 @@ impl Sim {
         if reshaped {
             self.sdf = Self::solids(cfg).map(|s| make_sdf(&self.device, &self.queue, s));
         }
+        let contents = Self::contents(cfg);
+        if contents != self.pipes.contents {
+            let known = self.other_pipes.iter().position(|p| p.contents == contents);
+            let next = known.map(|i| self.other_pipes.swap_remove(i))
+                .unwrap_or_else(|| Self::compile(&self.device, &self.pipe_layout, &self.module, contents));
+            self.other_pipes.push(std::mem::replace(&mut self.pipes, next));
+        }
         self.cfg = cfg.clone();
         if resized {
             // Release the old grid first so both never have to fit in memory.
@@ -498,7 +541,12 @@ impl Sim {
         resized || reshaped
     }
 
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn set_probe(&self, probe: [f32; 3]) {
+        self.changed();
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.cfg.to_params(probe)));
     }
 
@@ -518,6 +566,7 @@ impl Sim {
 
     /// Refresh the display fields from the current state.
     fn encode_export(&self, enc: &mut wgpu::CommandEncoder) {
+        self.changed();
         // Runs before anything in `enc`; the minimum starts high and is lowered.
         self.queue.write_buffer(&self.ctrl, 20, bytemuck::bytes_of(&f32::MAX.to_bits()));
         // Clear max/min statistics (bytes 16..28), then rebuild them.
@@ -535,6 +584,7 @@ impl Sim {
 
     /// Display recorded moment `i`. The simulation itself is not touched.
     pub fn show_recorded(&self, i: usize) {
+        self.changed();
         self.record.show(i, &self.tex, &self.view_ctrl);
     }
 
@@ -549,7 +599,8 @@ impl Sim {
     pub fn step(&mut self, n: u32) {
         let mut enc = self.device.create_command_encoder(&Default::default());
         // Windows resets a graphics card that is busy with one job for two seconds.
-        let batch = (60_000_000 / self.cell_count()).max(1) as u32;
+        // Integrated graphics manage about 25 million cells a second.
+        let batch = (15_000_000 / self.cell_count()).max(1) as u32;
         for i in 0..n {
             if i > 0 && i % batch == 0 {
                 let next = self.device.create_command_encoder(&Default::default());
