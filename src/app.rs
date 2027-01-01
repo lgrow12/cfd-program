@@ -24,7 +24,6 @@ const FIELDS: [&str; 7] =
     ["Heat + shock waves", "Temperature", "Pressure", "Gas speed", "Shock waves (schlieren)", "Hot-gas concentration", "Gas flowing back"];
 
 pub struct Options {
-    pub scenario: Scenario,
     pub shot: Option<PathBuf>,
     pub shot_time: f32,
     pub field: usize,
@@ -73,7 +72,7 @@ type Loaded = Option<Result<Solid, String>>;
 
 impl Default for Options {
     fn default() -> Self {
-        Self { scenario: Scenario::Muzzle, shot: None, shot_time: 5e-5, field: 0, model: 0, hide_projectile: false, compare: false, sound_room: false, on_muzzle: false, side: false, quality: None, slice: false, object: None, projectile: None, library: None, barrel: None, units: None, layout: None, tab: None, size: None, review: None, drags: Vec::new() }
+        Self { shot: None, shot_time: 5e-5, field: 0, model: 0, hide_projectile: false, compare: false, sound_room: false, on_muzzle: false, side: false, quality: None, slice: false, object: None, projectile: None, library: None, barrel: None, units: None, layout: None, tab: None, size: None, review: None, drags: Vec::new() }
     }
 }
 
@@ -124,7 +123,7 @@ const MODELS: [(Model, &str, &str); 6] = [
 ];
 
 const UNITS_INFO: &str = "Units shown and typed everywhere in the window, and saved in CSV files. Changing them does not restart the run.";
-const BARREL_INFO: &str = "Sets the muzzle speed and, in the muzzle blast case, the pressure and temperature of the gas behind the bullet. The 3D view shows only the last part of the barrel, so it looks the same for every length.";
+const BARREL_INFO: &str = "Sets the muzzle speed, and the pressure and temperature of the gas behind the bullet. The 3D view shows only the last part of the barrel, so it looks the same for every length.";
 const THREAD_INFO: &str = "Shape of the end of the barrel. The gas sees a smooth end of the thread's size with a shoulder behind it; the ridges are only drawn. On coarse grids the end is drawn thicker than it is, because its wall must be a few cells thick.";
 
 /// What the panel shows. The original layout only tells `Settings` from the rest.
@@ -185,9 +184,8 @@ pub struct App {
     units: Units,
     layout: Layout,
     tab: Tab,
-    /// What the settings file holds.
+    /// What is stored for next time.
     saved: Settings,
-    scenario: Scenario,
     look: Look,
     cam: Camera,
     probe: [f32; 3],
@@ -219,7 +217,7 @@ pub struct App {
     settle: u32,
     reached: bool,
     drag_frame: usize,
-    /// Run the same case without the part alongside.
+    /// Run the same shot without the part alongside.
     compare: bool,
     bare: Option<Sim>,
     heard: Hearing,
@@ -238,10 +236,6 @@ struct Hearing {
 const COMPARE_CELLS: u64 = 6_000_000;
 
 fn look_for(cfg: &Config) -> Look {
-    let hot = cfg.charge != Charge::None || cfg.jet;
-    // Stagnation temperature of the incoming air sets the scale when nothing burns.
-    let mach = cfg.speed / cfg.sound_speed();
-    let stag = cfg.amb_k() * (1.0 + 0.2 * mach * mach);
     let round = |v: f32, s: f32| (v / s).ceil() * s;
     Look {
         model: Model::Cutaway,
@@ -253,10 +247,10 @@ fn look_for(cfg: &Config) -> Look {
         surface: false,
         slices: [false; 3],
         slice_at: [0.5; 3],
-        t_max: if hot { round(cfg.gas_k, 100.0) } else { round(stag, 50.0).max(400.0) },
+        t_max: round(cfg.gas_k, 100.0),
         t_min: 150.0,
-        p_max: if cfg.has_barrel() { 100.0 } else { 8.0 },
-        v_max: if hot { round(cfg.speed.max(1000.0) * 1.5, 100.0) } else { round(cfg.speed.max(100.0), 50.0) },
+        p_max: 100.0,
+        v_max: round(cfg.speed.max(1000.0) * 1.5, 100.0),
         gain: 8.0,
         steps: 220,
         probe: false,
@@ -271,7 +265,7 @@ impl App {
             s.spacing.item_spacing = egui::vec2(8.0, 6.0);
             s.spacing.slider_width = 120.0;
         });
-        let cfg = Config::preset(options.scenario);
+        let cfg = Config::preset(Scenario::Muzzle);
         let mut sim = Sim::new(&rs.device, &rs.queue, &cfg);
         let mut saved = saved_settings();
         saved.units = options.units.unwrap_or(saved.units);
@@ -294,7 +288,6 @@ impl App {
             layout: saved.layout,
             tab: options.tab.map_or(Tab::first(saved.layout), |t| Tab::ALL[t.min(Tab::ALL.len() - 1)]),
             saved,
-            scenario: options.scenario,
             cam: if options.side { Camera::SIDE } else { Camera::PERSPECTIVE },
             probe: [0.75, 0.5, 0.5],
             running: true,
@@ -353,29 +346,6 @@ impl App {
         self.last_time = 0.0;
         self.last_reading = Instant::now();
         self.rate = 0.0;
-    }
-
-    fn load(&mut self, s: Scenario, frame: &eframe::Frame) {
-        self.scenario = s;
-        let old = self.cfg.clone();
-        self.cfg = Config {
-            quality: old.quality,
-            body: old.body,
-            object: old.object,
-            obj_free: old.obj_free,
-            obj_mass_g: old.obj_mass_g,
-            collide: old.collide,
-            bounce: old.bounce,
-            mics: old.mics,
-            ..Config::preset(s)
-        };
-        if self.cfg.object.is_some() {
-            self.cfg.obj_scale = old.obj_scale;
-            self.cfg.fit_workspace(true);
-        }
-        self.look = Look { field: self.look.field, model: self.look.model, hide_projectile: self.look.hide_projectile, back_flow: self.look.back_flow, ..look_for(&self.cfg) };
-        self.running = true;
-        self.restart(frame);
     }
 
     /// Ask for a file (unless one is given) and read it in the background.
@@ -774,18 +744,6 @@ impl App {
         if self.tab == Tab::Settings {
             return self.settings_panel(ui);
         }
-        let mut pick = None;
-        egui::ComboBox::from_id_salt("scenario").width(230.0).selected_text(self.scenario.name()).show_ui(ui, |ui| {
-            for s in Scenario::ALL {
-                if ui.selectable_label(self.scenario == s, s.name()).clicked() {
-                    pick = Some(s);
-                }
-            }
-        });
-        ui.label(RichText::new(self.scenario.blurb()).weak());
-        if let Some(s) = pick {
-            self.load(s, frame);
-        }
         ui.label(RichText::new("Changes here restart the run.").weak().small());
         self.cells_warning(ui);
 
@@ -807,7 +765,7 @@ impl App {
             self.projectile_details(ui);
         });
         egui::CollapsingHeader::new("Object in the flow").default_open(true).show(ui, |ui| self.object_panel(ui));
-        egui::CollapsingHeader::new("Hot gas").default_open(true).show(ui, |ui| self.gas_details(ui, &before));
+        egui::CollapsingHeader::new("Hot gas").default_open(true).show(ui, |ui| self.gas_details(ui));
         if self.cfg.mic_origin().is_some() {
             egui::CollapsingHeader::new("Microphones").default_open(true).show(ui, |ui| self.mic_panel(ui));
         }
@@ -863,11 +821,7 @@ impl App {
             plot(ui, &format!("{title} ({})", u.unit(q).name), h, mark, |s| u.shown(q, f(s)));
         };
         plot(ui, "Projectile speed", Quantity::Speed, |s| s.speed);
-        if self.cfg.has_barrel() || self.cfg.jet {
-            plot(ui, "Net push", Quantity::Force, |s| -s.drag);
-        } else {
-            plot(ui, "Drag", Quantity::Force, |s| s.drag);
-        }
+        plot(ui, "Net push", Quantity::Force, |s| -s.drag);
         if self.cfg.object.is_some() {
             plot(ui, "Push on object", Quantity::Force, |s| s.push);
             if self.cfg.obj_free {
@@ -1277,19 +1231,20 @@ fn barrel_name(u: Units, inches: f32) -> String {
     if u == Units::Metric { format!("{:.0} mm ({inches}\")", inches * 25.4) } else { format!("{inches}\"") }
 }
 
-/// The settings are kept next to the program.
-fn settings_file() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.with_file_name("settings.txt"))
-}
-
 fn saved_settings() -> Settings {
-    let read = |name| std::fs::read_to_string(settings_file()?.with_file_name(name)).ok();
-    if let Some(text) = read("settings.txt") {
-        return Settings::from_text(&text);
+    if let Some(s) = Settings::stored() {
+        return s;
     }
-    // Earlier versions remembered only the units.
-    let units = read("units.txt").and_then(|t| Units::ALL.into_iter().find(|u| u.name() == t.trim()));
-    Settings { units: units.unwrap_or(Units::Metric), ..Default::default() }
+    // Earlier versions kept a file next to the program, the first ones with only the units.
+    let read = |name| std::fs::read_to_string(std::env::current_exe().ok()?.with_file_name(name)).ok();
+    let old = read("settings.txt").map(|t| Settings::from_text(&t)).or_else(|| {
+        let units = read("units.txt").and_then(|t| Units::ALL.into_iter().find(|u| u.name() == t.trim()))?;
+        Some(Settings { units, ..Default::default() })
+    });
+    if let Some(s) = old {
+        _ = s.store(); // from now on the file is not needed
+    }
+    old.unwrap_or_default()
 }
 
 /// Spacing in metres of the background grid: 1, 2 or 5 times a power of ten in mm or inches.

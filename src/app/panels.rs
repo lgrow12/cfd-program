@@ -113,38 +113,15 @@ impl App {
         }
         ui.add(slider(u, Quantity::Speed, &mut c.speed, 0.0..=2500.0).text("Speed"));
         ui.label(RichText::new(format!("Mach {:.2} in this gas", c.speed / c.sound_speed())).weak());
-        ui.add_enabled(!c.has_barrel(), Slider::new(&mut c.aoa_deg, -20.0..=20.0).suffix("°").text("Nose angle"));
         ui.checkbox(&mut c.forces, "Gas forces change its speed")
             .on_hover_text("Off: the projectile keeps a constant speed.");
     }
 
-    pub(super) fn gas_details(&mut self, ui: &mut Ui, before: &Config) {
+    pub(super) fn gas_details(&mut self, ui: &mut Ui) {
         let u = self.units;
         let c = &mut self.cfg;
-        let name = |k| match k {
-            Charge::Barrel => "Sealed in a barrel",
-            Charge::Fireball => "Fireball in the path",
-            _ => "None",
-        };
-        egui::ComboBox::from_id_salt("charge").width(200.0).selected_text(name(c.charge)).show_ui(ui, |ui| {
-            for k in [Charge::None, Charge::Barrel, Charge::Fireball] {
-                ui.selectable_value(&mut c.charge, k, name(k));
-            }
-        });
-        if c.charge != before.charge {
-            match c.charge {
-                Charge::Barrel => (c.start, c.follow, c.jet, c.gas_mpa, c.domain_cal) = (0.28, false, false, 30.0, 18.0),
-                Charge::Fireball => (c.start, c.follow, c.gas_mpa, c.domain_cal) = (0.16, false, 1.5, 16.0),
-                _ => {}
-            }
-            if let (Charge::Barrel, Some((p, b))) = (c.charge, LIBRARY.iter().find_map(|p| Some((p, p.barrel_in(c)?)))) {
-                p.apply_gas(c, b);
-            }
-        }
-        if c.charge != Charge::None {
-            ui.add(slider(u, Quantity::GasPressure, &mut c.gas_mpa, 0.1..=150.0).logarithmic(true).text("Pressure"));
-        }
-        if let (Charge::Barrel, Some((p, b))) = (c.charge, LIBRARY.iter().find_map(|p| Some((p, p.barrel_in(c)?)))) {
+        ui.add(slider(u, Quantity::GasPressure, &mut c.gas_mpa, 0.1..=150.0).logarithmic(true).text("Pressure"));
+        if let Some((p, b)) = LIBRARY.iter().find_map(|p| Some((p, p.barrel_in(c)?))) {
             let [mpa, k] = p.muzzle_gas(b);
             let (mpa, k) = (u.text_to(Quantity::GasPressure, mpa, 0), u.text(Quantity::Kelvin, k));
             ui.label(RichText::new(format!("Estimate for this round: {mpa}, {k}")).weak())
@@ -153,29 +130,16 @@ impl App {
                     barrel_name(u, b[0])
                 ));
         }
-        if c.charge == Charge::Fireball {
-            ui.add(Slider::new(&mut c.fireball_cal, 0.5..=2.5).suffix(" ×").text("Radius (diameters)"));
-            ui.add(Slider::new(&mut c.fireball_at, 0.3..=0.9).clamping(egui::SliderClamping::Edits).text("Position"));
-        }
-        ui.add_enabled(!c.has_barrel(), egui::Checkbox::new(&mut c.jet, "Rocket motor in the base"));
-        if c.jet {
-            ui.add(slider(u, Quantity::GasPressure, &mut c.jet_mpa, 0.05..=5.0).logarithmic(true).text("Exit pressure"));
-            ui.add(Slider::new(&mut c.jet_mach, 1.0..=3.5).text("Exit Mach"));
-        }
-        if c.jet || c.charge != Charge::None {
-            ui.add(slider(u, Quantity::Kelvin, &mut c.gas_k, 300.0..=4000.0).text("Temperature"));
-            if c.has_barrel() {
-                ui.add(slider(u, Quantity::Length, &mut c.gas_length_mm, 0.0..=800.0).text("Gas in barrel"))
-                    .on_hover_text("Length of the column of gas behind the bullet, case included. What does not fit in the workspace is simulated as well, along the barrel only. Set by the barrel length list. With 0 the barrel is only as long as drawn and empties far too soon.");
-            }
-            ui.add(Slider::new(&mut c.gas_molar, 4.0..=45.0).suffix(" g/mol").text("Molar mass"));
-            ui.add(Slider::new(&mut c.gas_gamma, 1.1..=1.67).custom_formatter(two_decimals).text("Heat capacity ratio"))
-                .on_hover_text("Powder gas about 1.24.");
-            ui.add(slider(u, Quantity::Covolume, &mut c.gas_covolume, 0.0..=1.5).text("Molecule volume"))
-                .on_hover_text(format!("Space taken up by the gas molecules (covolume). Matters at high pressure. Powder gas about {}; 0 for an ideal gas.", u.text(Quantity::Covolume, 1.0)));
-            ui.add(slider(u, Quantity::PerLength, &mut c.radiation, 0.0..=50.0).text("Radiative cooling"))
-                .on_hover_text("Absorption coefficient of the hot gas. Sooty gas is higher.");
-        }
+        ui.add(slider(u, Quantity::Kelvin, &mut c.gas_k, 300.0..=4000.0).text("Temperature"));
+        ui.add(slider(u, Quantity::Length, &mut c.gas_length_mm, 0.0..=800.0).text("Gas in barrel"))
+            .on_hover_text("Length of the column of gas behind the bullet, case included. What does not fit in the workspace is simulated as well, along the barrel only. Set by the barrel length list. With 0 the barrel is only as long as drawn and empties far too soon.");
+        ui.add(Slider::new(&mut c.gas_molar, 4.0..=45.0).suffix(" g/mol").text("Molar mass"));
+        ui.add(Slider::new(&mut c.gas_gamma, 1.1..=1.67).custom_formatter(two_decimals).text("Heat capacity ratio"))
+            .on_hover_text("Powder gas about 1.24.");
+        ui.add(slider(u, Quantity::Covolume, &mut c.gas_covolume, 0.0..=1.5).text("Molecule volume"))
+            .on_hover_text(format!("Space taken up by the gas molecules (covolume). Matters at high pressure. Powder gas about {}; 0 for an ideal gas.", u.text(Quantity::Covolume, 1.0)));
+        ui.add(slider(u, Quantity::PerLength, &mut c.radiation, 0.0..=50.0).text("Radiative cooling"))
+            .on_hover_text("Absorption coefficient of the hot gas. Sooty gas is higher.");
     }
 
     pub(super) fn air_details(&mut self, ui: &mut Ui) {
@@ -329,38 +293,25 @@ impl App {
         if c.collide {
             ui.add(Slider::new(&mut c.bounce, 0.0..=1.0).text("Bounce"))
                 .on_hover_text("0: they stay in contact. 1: perfect bounce. Both are treated as rigid: nothing bends, breaks or is pierced.");
-            if c.object_near_start() && !c.has_barrel() {
-                ui.label(RichText::new("It may already be touching the projectile at the start.").color(Color32::from_rgb(240, 190, 90)));
-            }
         }
     }
 
     /// Refit the workspace if needed and restart, when something was changed.
     pub(super) fn apply_edits(&mut self, before: Config, frame: &eframe::Frame) {
         if self.cfg != before {
-            if self.cfg.has_barrel() {
-                self.cfg.jet = false;
-            }
             // Changing a size refits the workspace around imported parts. Moving or turning
             // the object does not, unless it no longer fits.
             let sizes = |c: &Config| {
                 (
                     (c.shape, c.calibre_mm, c.length_cal, c.body.clone()),
-                    (c.object.as_ref().map(|o| Arc::as_ptr(&o.solid)), c.obj_scale, c.charge, c.jet, c.fireball_cal),
-                    c.has_barrel().then_some(c.quality),
+                    (c.object.as_ref().map(|o| Arc::as_ptr(&o.solid)), c.obj_scale),
+                    c.quality,
                 )
             };
             let imported = |c: &Config| c.object.is_some() || c.active_body().is_some();
             let sound = self.cfg.sound_room != before.sound_room || self.cfg.sound_room && sizes(&self.cfg) != sizes(&before);
             if sound || (imported(&self.cfg) || imported(&before)) && sizes(&self.cfg) != sizes(&before) {
-                self.cfg.fit_workspace(self.cfg.charge != before.charge);
-                // A bigger projectile may now reach the object: move it ahead, keep Y and Z.
-                if self.cfg.object_near_start() && !before.object_near_start() && !self.cfg.has_barrel() {
-                    let [_, y, z] = self.cfg.obj_mm;
-                    self.cfg.fit_workspace(true);
-                    (self.cfg.obj_mm[1], self.cfg.obj_mm[2]) = (y, z);
-                    self.cfg.grow_workspace();
-                }
+                self.cfg.fit_workspace(false);
             } else {
                 self.cfg.grow_workspace();
             }
@@ -421,19 +372,7 @@ impl App {
             row("Speed", format!("{} (Mach {:.2})", u.text(Quantity::Speed, c.vx), c.vx / cs));
             let moved = c.px + c.shift as f32 * self.sim.cfg.dx() - self.sim.cfg.start_x();
             row("Distance", u.text(Quantity::Length, if c.steps == 0 { 0.0 } else { moved * 1e3 }));
-            if self.cfg.has_barrel() || self.cfg.jet {
-                row("Net push", force(-c.drag));
-            } else {
-                row("Drag", force(c.drag));
-                if self.cfg.cells_across() < MIN_CELLS {
-                    row("Drag coefficient", "grid too coarse".into());
-                } else if c.vx > 0.1 * cs {
-                    row("Drag coefficient", format!("{:.3}", self.cfg.drag_coefficient(c.drag, c.vx)));
-                }
-                if self.cfg.aoa() != 0.0 {
-                    row("Lift", force(c.lift));
-                }
-            }
+            row("Net push", force(-c.drag));
             if self.cfg.object.is_some() {
                 row("Push on object", force(c.push[0]));
                 if self.cfg.obj_free {

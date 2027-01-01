@@ -94,14 +94,14 @@ impl App {
                 Tab::View => self.look_panel(ui),
                 Tab::Results => self.results_tab(ui),
                 Tab::Settings => self.settings_panel(ui),
-                _ => self.edits(ui, frame, |s, ui, before| {
+                _ => self.edits(ui, frame, |s, ui| {
                     s.shot(ui);
                     title(ui, "Part");
                     s.part(ui);
                     title(ui, "Accuracy");
                     s.accuracy(ui);
                     title(ui, "More");
-                    s.details(ui, before);
+                    s.details(ui);
                 }),
             });
         });
@@ -144,9 +144,9 @@ impl App {
                     Tab::View => self.look_panel(ui),
                     Tab::Results => self.results_tab(ui),
                     Tab::Settings => self.settings_panel(ui),
-                    Tab::Part => self.edits(ui, frame, |s, ui, _| s.part(ui)),
-                    Tab::Details => self.edits(ui, frame, |s, ui, before| s.details(ui, before)),
-                    _ => self.edits(ui, frame, |s, ui, _| {
+                    Tab::Part => self.edits(ui, frame, |s, ui| s.part(ui)),
+                    Tab::Details => self.edits(ui, frame, |s, ui| s.details(ui)),
+                    _ => self.edits(ui, frame, |s, ui| {
                         s.shot(ui);
                         title(ui, "Accuracy");
                         s.accuracy(ui);
@@ -185,24 +185,13 @@ impl App {
     }
 
     /// Set-up controls go in here, so that a change restarts the run.
-    fn edits(&mut self, ui: &mut Ui, frame: &eframe::Frame, f: impl FnOnce(&mut Self, &mut Ui, &Config)) {
+    fn edits(&mut self, ui: &mut Ui, frame: &eframe::Frame, f: impl FnOnce(&mut Self, &mut Ui)) {
         let before = self.cfg.clone();
-        let case = self.scenario;
-        f(self, ui, &before);
+        f(self, ui);
         self.apply_edits(before, frame);
-        if self.scenario != case {
-            self.load(self.scenario, frame);
-        }
     }
 
     fn shot(&mut self, ui: &mut Ui) {
-        row(ui, "Case", self.scenario.blurb(), |ui| {
-            egui::ComboBox::from_id_salt("case").width(LIST).selected_text(self.scenario.name()).show_ui(ui, |ui| {
-                for s in Scenario::ALL {
-                    ui.selectable_value(&mut self.scenario, s, s.name()).on_hover_text(s.blurb());
-                }
-            });
-        });
         row(ui, "Round", "", |ui| self.round_list(ui, LIST));
         if self.has_barrels() {
             row(ui, "Barrel", BARREL_INFO, |ui| self.barrel_list(ui, LIST));
@@ -234,9 +223,9 @@ impl App {
     }
 
     /// What is seldom changed.
-    fn details(&mut self, ui: &mut Ui, before: &Config) {
+    fn details(&mut self, ui: &mut Ui) {
         fold(ui, "Projectile shape, mass, speed", |ui| self.projectile_details(ui));
-        fold(ui, "Hot gas", |ui| self.gas_details(ui, before));
+        fold(ui, "Hot gas", |ui| self.gas_details(ui));
         if self.cfg.mic_origin().is_some() {
             fold(ui, "Microphones", |ui| self.mic_panel(ui));
         }
@@ -367,7 +356,7 @@ impl App {
         };
         let barrel = self.cfg.has_barrel();
         let mut graphs = vec![run("Projectile speed", Quantity::Speed, |s| s.speed)];
-        graphs.push(if barrel || self.cfg.jet { run("Net push", Quantity::Force, |s| -s.drag) } else { run("Drag", Quantity::Force, |s| s.drag) });
+        graphs.push(run("Net push", Quantity::Force, |s| -s.drag));
         if self.cfg.object.is_some() {
             graphs.push(run("Push on object", Quantity::Force, |s| s.push));
             if self.cfg.obj_free {
@@ -476,7 +465,7 @@ impl App {
         ui.label(RichText::new(info).weak().small());
     }
 
-    /// Write the settings file when something in it has changed.
+    /// Store the settings when one of them has changed.
     fn keep_settings(&mut self, ctx: &egui::Context) {
         let now = Settings {
             layout: self.layout,
@@ -490,8 +479,7 @@ impl App {
             return;
         }
         self.saved = now;
-        let done = settings_file().ok_or_else(|| "unknown folder".to_string()).and_then(|f| std::fs::write(f, now.to_text()).map_err(|e| e.to_string()));
-        if let Err(e) = done {
+        if let Err(e) = now.store() {
             self.message = format!("The settings could not be saved: {e}");
         }
     }

@@ -1,6 +1,36 @@
-//! Choices about the window that are kept between runs, in a small text file.
+//! Choices about the window that are kept between runs. Windows keeps them for the
+//! user, in the registry, so the program needs no files besides itself.
 
 use crate::units::Units;
+use windows_sys::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
+
+const KEY: &str = "Software\\Projectile CFD";
+const VALUE: &str = "Settings";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn read(key: &str) -> Option<String> {
+    let (key, value) = (wide(key), wide(VALUE));
+    let mut text = [0u16; 1024];
+    let mut bytes = size_of_val(&text) as u32;
+    // SAFETY: both names end in a zero, and `bytes` is the size of `text`.
+    let error = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut bytes)
+    };
+    // The size includes the closing zero.
+    (error == 0).then(|| String::from_utf16_lossy(&text[..(bytes as usize / 2).saturating_sub(1)]))
+}
+
+fn write(key: &str, text: &str) -> Result<(), String> {
+    let (key, value, text) = (wide(key), wide(VALUE), wide(text));
+    // SAFETY: both names end in a zero, and the size given is that of `text`.
+    let error = unsafe {
+        RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, text.as_ptr().cast(), size_of_val(&text[..]) as u32)
+    };
+    if error == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(error as i32).to_string()) }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Layout {
@@ -47,6 +77,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// As left by an earlier run, if there was one.
+    pub fn stored() -> Option<Self> {
+        read(KEY).map(|t| Self::from_text(&t))
+    }
+    pub fn store(&self) -> Result<(), String> {
+        write(KEY, &self.to_text())
+    }
+
     pub fn to_text(&self) -> String {
         let steps = self.steps.map_or("auto".into(), |s| s.to_string());
         format!(
@@ -77,6 +115,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Registry::RegDeleteKeyW;
+
+    #[test]
+    fn registry_keeps_the_text() {
+        let key = format!("Software\\Projectile CFD test {}", std::process::id());
+        assert_eq!(read(&key), None);
+        let text = Settings { units: Units::Imperial, steps: Some(7.0), ..Default::default() }.to_text();
+        for t in ["", &text] {
+            write(&key, t).unwrap();
+            assert_eq!(read(&key).as_deref(), Some(t));
+        }
+        // SAFETY: the name ends in a zero.
+        assert_eq!(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide(&key).as_ptr()) }, 0);
+    }
 
     #[test]
     fn settings_survive_saving() {

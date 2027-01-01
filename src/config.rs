@@ -80,6 +80,8 @@ impl Quality {
     }
 }
 
+/// Starting set-ups. The program only offers the muzzle blast; the others are there to check
+/// the solver against known results in `tests/`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Scenario {
     Flight,
@@ -99,15 +101,6 @@ impl Scenario {
             Scenario::Fireball => "Through a fireball",
             Scenario::Rocket => "Rocket exhaust",
             Scenario::Sphere => "Supersonic sphere",
-        }
-    }
-    pub fn blurb(self) -> &'static str {
-        match self {
-            Scenario::Muzzle => "Hot, high-pressure gas drives a projectile down a barrel, then bursts out behind it, expanding and cooling.",
-            Scenario::Flight => "A bullet in still air. Air heats where it is compressed at the nose and cools where it expands around the tail.",
-            Scenario::Fireball => "A projectile meets an expanding ball of burnt gas.",
-            Scenario::Rocket => "A projectile with a motor: hot exhaust leaves the base and mixes with the wake.",
-            Scenario::Sphere => "A ball at Mach 2 with a detached bow shock. Its drag coefficient should settle near 1.0.",
         }
     }
 }

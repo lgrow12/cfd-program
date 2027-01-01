@@ -7,7 +7,7 @@ solved on the graphics card and drawn live while it runs.
 ## Run it
 
 Double-click `Projectile CFD.exe`. It needs Windows and a GPU with DirectX 12
-or Vulkan. To build it again after changing the code (needs Rust):
+or Vulkan, and no other files: the rounds, barrels, threads and units are inside it. To build it again after changing the code (needs Rust):
 
     cargo build --release
     copy target\release\projectile-cfd.exe "Projectile CFD.exe"
@@ -17,7 +17,7 @@ or Vulkan. To build it again after changing the code (needs Rust):
 - **Real projectiles**: the first list under "Projectile" has ready-made
   pistol and rifle bullets from .22 LR to 7.62 mm NATO. Changing any value makes a custom one.
 - **Barrel length**: rifle rounds have a second list with common barrel lengths. It
-  sets the muzzle speed and, in the muzzle blast case, the gas behind the bullet. The
+  sets the muzzle speed and the gas behind the bullet. The
   3D view shows only the last part of the barrel, so it looks the same for every length.
 - **Muzzle thread**: picking a round puts its usual thread on the end of the barrel, 15 mm
   long with a shoulder behind it. Others, or none, are in the list. The gas sees a smooth
@@ -25,7 +25,10 @@ or Vulkan. To build it again after changing the code (needs Rust):
   thicker than it is, because its wall must be about 3 cells thick.
 - **Settings**: a tab at the top of the left panel, or a button in the top bar. Choose the
   layout, units, simulation speed, replay speed and timeline memory. Changes are saved at
-  once in `settings.txt` next to the program and do not restart the run.
+  once and do not restart the run. Windows keeps them for your account (in the registry,
+  under `HKEY_CURRENT_USER\Software\Projectile CFD`), so no file is written and they stay
+  when the program is moved or replaced. A `settings.txt` from an earlier version is read
+  once and can then be deleted.
 - **Layouts**: *Original* has every control in view, as described below. *One panel* has
   tabs for set-up, view, results and settings. *Top bar* opens one panel at a time and can
   give the 3D view the whole window. In both, less-used controls are folded away, "Replay"
@@ -36,7 +39,7 @@ or Vulkan. To build it again after changing the code (needs Rust):
   shape" as the projectile. Dropping a file on the window adds it as an object.
   Parts keep the size in the file and the workspace grows around them. STL files
   do not state their units; if a part is not in mm, choose its unit in the panel.
-  Parts to try are in `samples/`; the muzzle brake suits the muzzle blast case.
+  Parts to try are in `samples/`.
 
 - **Which way round**: an opened part is turned with its longest side along the barrel. If
   its two longest sides are alike, as for a plate or a short wide brake, the third side is
@@ -50,8 +53,8 @@ or Vulkan. To build it again after changing the code (needs Rust):
   "Play review". Views, slices and colours all work while reviewing, and the plots
   and read-outs follow. "Back to live" returns; "Run" carries on from where the
   simulation had got to. Left and right arrows move one recorded moment.
-- **Set-up (left)**: choose a scenario, then change the projectile, the hot gas,
-  the surrounding gas or the workspace. Any change restarts the run.
+- **Set-up (left)**: change the round, the part, the hot gas, the surrounding
+  gas or the workspace. Any change restarts the run.
 - **3D view**: drag to rotate, right-drag (or Shift-drag) to pan, scroll to zoom.
 - **Ways to look at it (top right)**: *Cutaway* removes the near half; *Whole* shows
   everything solid; *X-ray* shows the barrel and part as faint outlines with the gas inside
@@ -84,13 +87,9 @@ on an RTX 2060, so a whole run can take 10 minutes). With 1 GB of "Timeline memo
 timeline keeps only about 5 moments on Extreme and is off on Maximum. If
 even Maximum is too coarse, cut the part down to the piece you care about.
 
-| Scenario | What it shows |
-|---|---|
-| Muzzle blast | Hot gas pushes a bullet out of a barrel, then expands and cools |
-| Supersonic bullet | Bow shock, heating at the nose, cooling around the tail |
-| Through a fireball | A bullet crossing an expanding ball of burnt gas |
-| Rocket exhaust | Hot supersonic exhaust and thrust |
-| Supersonic sphere | Detached bow shock at Mach 2 |
+The program simulates a muzzle blast: hot gas pushes a bullet out of a barrel, then
+expands and cools. The supersonic bullet, fireball, rocket and sphere that earlier
+versions offered are only used by the checks below.
 
 ## What is being solved
 
@@ -113,7 +112,7 @@ bullet nears the muzzle, not the much higher peak pressure in the chamber. Its
 default heat capacity ratio (1.24) and molecule volume (1.0 cm3/g) are rounded from
 published data for one rifle powder.
 
-Picking a round in the muzzle blast case sets an **estimated** muzzle pressure and
+Picking a round sets an **estimated** muzzle pressure and
 temperature. The estimate is an energy balance: energy of the powder burnt so far, less
 20% lost to the barrel as heat (assumed) and the energy of the bullet and moving gas,
 spread over the case and bore. Powder charges and case volumes are typical round
@@ -213,7 +212,7 @@ Known limits:
 
 ## Code
 
-- `src/config.rs`: scenarios, shapes, conversion to solver inputs
+- `src/config.rs`: starting set-ups, shapes, conversion to solver inputs
 - `src/units.rs`: metric and imperial display
 - `src/import.rs`: reads STL and STEP and builds the distance field
 - `src/sound.rs`: carries pressure waves to a distance

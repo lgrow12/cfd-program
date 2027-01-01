@@ -5,25 +5,24 @@ mod app;
 use std::sync::Arc;
 
 use eframe::{egui, egui_wgpu, wgpu};
-use projectile_cfd::config::{Quality, Scenario};
+use projectile_cfd::config::Quality;
 use projectile_cfd::settings::Layout;
 use projectile_cfd::sim::Sim;
 use projectile_cfd::units::Units;
 
-/// `--shot out.png [--scenario N] [--time microseconds] [--field N]
+/// `--shot out.png [--time microseconds] [--field N]
 /// [--quality 0-5] [--side] [--slice] [--library N] [--barrel N]
 /// [--units metric|imperial] [--review 0-1] [--layout 0-2] [--tab 0-6]
 /// [--size width height]
 /// [--view 0-5] [--hide-projectile] [--compare] [--sound-room] [--on-muzzle]
 /// [--drag x0 y0 x1 y1]... [--object file] [--projectile file]`
-/// runs a case, saves a picture of the window and quits.
+/// runs the simulation, saves a picture of the window and quits.
 fn parse_args() -> app::Options {
     let mut o = app::Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut num = || args.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
         match a.as_str() {
-            "--scenario" => o.scenario = Scenario::ALL[(num() as usize).min(Scenario::ALL.len() - 1)],
             "--time" => o.shot_time = num() * 1e-6,
             "--field" => o.field = num() as usize,
             "--quality" => o.quality = Some(Quality::ALL[(num() as usize).min(Quality::ALL.len() - 1)]),

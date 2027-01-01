@@ -1,6 +1,6 @@
 [package]
 name = "projectile-cfd"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "GPU 3D compressible-gas simulator for projectiles, with a desktop GUI"
 
@@ -21,6 +21,8 @@ png = "0.17"
 pollster = "0.4"
 half = "2"
 rfd = { version = "0.17", default-features = false }
+# The saved settings
+windows-sys = { version = "0.61", features = ["Win32_System_Registry"] }
 # STEP (CAD) files
 truck-stepio = "0.4"
 truck-meshalgo = "0.5"
