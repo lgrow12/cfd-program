@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use eframe::{egui, egui_wgpu, wgpu};
 
+use crate::pace::Marker;
 use crate::sim::{INTEGRATED, sampler_layout, sdf_layout, Sim, COMMON_WGSL};
 
 #[derive(Clone, Copy)]
@@ -366,7 +367,7 @@ impl Renderer {
 }
 
 /// egui paint callback; the `Renderer` lives in egui's callback resources.
-pub struct Draw(pub ViewUniform);
+pub struct Draw(pub ViewUniform, pub Option<Marker>);
 
 impl egui_wgpu::CallbackTrait for Draw {
     fn prepare(
@@ -380,6 +381,9 @@ impl egui_wgpu::CallbackTrait for Draw {
         if let Some(r) = resources.get_mut::<Renderer>() {
             queue.write_buffer(&r.view, 0, bytemuck::bytes_of(&self.0));
             r.draw(device, queue, encoder, self.0);
+        }
+        if let Some(mark) = self.1.as_ref().and_then(Marker::mark) {
+            encoder.on_submitted_work_done(move || drop(mark));
         }
         Vec::new()
     }

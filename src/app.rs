@@ -13,6 +13,7 @@ use eframe::egui::{self, Color32, RichText, Slider, Ui};
 use eframe::egui_wgpu;
 use projectile_cfd::config::*;
 use projectile_cfd::import::{Import, Solid};
+use projectile_cfd::pace::{Marker, Pace};
 use projectile_cfd::render::{Camera, Draw, Renderer, ViewUniform};
 use projectile_cfd::settings::{Layout, Settings, PLAY_SPEEDS};
 use projectile_cfd::sim::{Ctrl, Heard, Sim, Trace};
@@ -196,9 +197,14 @@ pub struct App {
     ctrl: Ctrl,
     history: Vec<Sample>,
     last_frame: Instant,
+    pace: Pace,
+    /// For timing the work of this frame, when it has any.
+    marker: Option<Marker>,
     frame_ms: f32,
     rate: f32, // simulated seconds per real second
     last_time: f32,
+    /// When `last_time` was read.
+    last_reading: Instant,
     message: String,
     loading: Option<(Target, Receiver<Loaded>)>,
     import_note: Option<(Target, String)>,
@@ -297,9 +303,12 @@ impl App {
             ctrl: Ctrl::zeroed(),
             history: Vec::new(),
             last_frame: Instant::now(),
+            pace: Pace::new(&rs.device),
+            marker: None,
             frame_ms: 16.0,
             rate: 0.0,
             last_time: 0.0,
+            last_reading: Instant::now(),
             message: String::new(),
             loading: None,
             import_note: None,
@@ -335,12 +344,14 @@ impl App {
                 r.rebind(&rs.device, &self.sim);
             }
         }
+        self.pace.restart();
         self.review = None;
         self.bare = None;
         self.heard = Hearing::default();
         self.history.clear();
         self.ctrl = Ctrl::zeroed();
         self.last_time = 0.0;
+        self.last_reading = Instant::now();
         self.rate = 0.0;
     }
 
@@ -510,7 +521,7 @@ impl App {
         self.review.as_ref().and_then(|r| self.sim.record.moments.get(r.shown)?.ctrl).unwrap_or(self.ctrl)
     }
 
-    fn advance(&mut self, pointer_down: bool) {
+    fn advance(&mut self, pointer_down: bool, focused: bool) {
         let ms = self.last_frame.elapsed().as_secs_f32() * 1e3;
         self.last_frame = Instant::now();
         self.frame_ms += 0.1 * (ms.min(500.0) - self.frame_ms);
@@ -520,19 +531,30 @@ impl App {
             let t = t + ms.min(200.0) * 1e-3 * self.play_speed * end / PLAY_SECONDS;
             self.review_at(t.min(end), t < end);
         }
-        if self.running && !self.hold {
-            if self.auto_steps {
-                // Do as much work per frame as keeps the window responsive (~25 fps).
-                let k = if ms > 45.0 { 0.85 } else if ms < 36.0 { 1.04 } else { 1.0 };
-                self.steps = (self.steps * k).clamp(1.0, 60.0);
+        self.marker = None;
+        if self.hold || !(self.running || self.bare_behind()) {
+            self.pace.restart();
+            self.last_reading = Instant::now();
+        } else if self.pace.ready() {
+            if let (true, Some(n)) = (self.auto_steps, self.pace.steps(focused)) {
+                self.steps = n;
             }
-            self.sim.step(self.steps.round() as u32);
+            let marker = self.pace.start(self.steps);
+            if self.running {
+                self.sim.step(self.steps.round() as u32);
+            }
+            self.advance_bare();
+            self.sim.when_done(marker.mark());
+            self.marker = Some(marker);
         }
-        self.advance_bare();
+        if let Some(b) = &mut self.bare {
+            b.poll_ctrl();
+        }
         if let Some(c) = self.sim.poll_ctrl() {
             let dt = c.time - self.last_time;
             if dt > 0.0 {
-                let r = dt / (self.frame_ms * 1e-3).max(1e-3);
+                let r = dt / self.last_reading.elapsed().as_secs_f32().max(1e-3);
+                self.last_reading = Instant::now();
                 self.rate = if self.rate == 0.0 { r } else { self.rate + 0.05 * (r - self.rate) };
                 self.last_time = c.time;
                 self.history.push(Sample {
@@ -565,7 +587,7 @@ impl App {
 
     /// Keep the bare barrel level with the run.
     fn advance_bare(&mut self) {
-        if !self.compare || !self.can_compare() || self.hold {
+        if !self.compare || !self.can_compare() {
             return;
         }
         if self.bare.is_none() {
@@ -576,7 +598,6 @@ impl App {
             }
         }
         let Some(bare) = &mut self.bare else { return };
-        bare.poll_ctrl();
         if bare.trace.last().map_or(0.0, |t| t.time) < self.ctrl.time {
             bare.step((1.2 * self.steps).ceil() as u32);
         }
@@ -1025,7 +1046,7 @@ impl App {
         let amb = self.sim.cfg.amb_k();
         v.temp = [l.t_min.min(amb - 5.0), amb, l.t_max.max(amb + 5.0), grid_spacing(self.units, size[0])];
         v.press = [0.1, l.p_max, l.v_max, l.gain];
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw(v)));
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw(v, self.marker.clone())));
         self.legend(ui, rect);
         self.axes(ui, rect);
         if self.review.is_some() {
@@ -1203,7 +1224,7 @@ impl eframe::App for App {
             }
         }
         self.finish_loading(frame);
-        self.advance(ctx.input(|i| i.pointer.any_down()));
+        self.advance(ctx.input(|i| i.pointer.any_down()), ctx.input(|i| i.focused));
         if ctx.memory(|m| m.focused().is_none()) {
             let key = |k| ctx.input(|i| i.key_pressed(k));
             if key(egui::Key::Space) {

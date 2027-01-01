@@ -140,7 +140,7 @@ fn draw(device: &wgpu::Device, queue: &wgpu::Queue, sim: &Sim) {
             let t = Instant::now();
             // Turn a little each time, as when dragging, so that nothing can be reused.
             v.eye[0] += 1e-6;
-            let callback = Draw(v);
+            let callback = Draw(v, None);
             let mut enc = device.create_command_encoder(&Default::default());
             let extra = callback.prepare(device, queue, &screen, &mut enc, &mut resources);
             {

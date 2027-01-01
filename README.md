@@ -220,6 +220,7 @@ Known limits:
 - `src/record.rs`, `src/shaders/record.wgsl`: the timeline recording
 - `src/sim.rs`, `src/shaders/solver.wgsl`: the solver
 - `src/render.rs`, `src/shaders/render.wgsl`: the 3D view
+- `src/pace.rs`: how many time steps to do per frame
 - `src/app.rs`: the window; `src/app/panels.rs`: controls shared by the layouts;
   `src/app/layouts.rs`: the layouts, results and settings tabs
 - `src/settings.rs`: the saved settings

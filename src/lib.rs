@@ -1,5 +1,6 @@
 pub mod config;
 pub mod import;
+pub mod pace;
 pub mod record;
 pub mod render;
 pub mod sim;

@@ -8,6 +8,7 @@ use eframe::wgpu;
 
 use crate::config::{Config, Params, Pickup, Quality, COLUMN, MICS};
 use crate::import::{Import, Solid};
+use crate::pace::Mark;
 use crate::record::Recorder;
 use crate::sound::{Air, Pulse};
 
@@ -618,6 +619,11 @@ impl Sim {
         self.queue.submit([enc.finish()]);
         self.steps += n;
         self.record_if_due();
+    }
+
+    /// Let go of `mark` once the card has done everything handed to it so far.
+    pub fn when_done(&self, mark: Option<Mark>) {
+        self.queue.on_submitted_work_done(move || drop(mark));
     }
 
     /// Non-blocking: returns the newest finished readback and starts another.
